@@ -1,4 +1,4 @@
-name: Build 3D Artwork Stability 6 for Windows x64
+name: Build and verify 3D Artwork Blender import for Windows x64
 on:
   push:
     branches:
@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
@@ -35,6 +36,12 @@ jobs:
           Set-Location -LiteralPath $root
           git -c core.autocrlf=false apply --whitespace=nowarn (Join-Path $inputDir 'windows.patch')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -c core.autocrlf=false apply --whitespace=nowarn (Join-Path $inputDir 'blender/blender.patch')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $fixtures = Join-Path $root 'crates/io/tests/fixtures'
+          Copy-Item (Join-Path $inputDir 'blender/blender-*-uv.glb') $fixtures
+          $addon = Join-Path $root 'addons/blender/artforge_export'
+          Compress-Archive -LiteralPath (Join-Path $addon 'blender_manifest.toml'),(Join-Path $addon '__init__.py') -DestinationPath (Join-Path $root '3D-Artwork-Blender.zip')
           $icon = Join-Path $root 'crates/app/assets/app-icon.ico'
           if ((Get-FileHash -LiteralPath $icon -Algorithm SHA256).Hash -ne '30afcfd6d10d78a4fcf0e699df1f45c62a67ef87cf18f633430d2281e0086980') {
             throw 'The Windows icon does not match the supplied Fox ICO.'
@@ -91,6 +98,35 @@ jobs:
           "GitHub Actions build $env:GITHUB_RUN_ID, revision $env:GITHUB_SHA" | Set-Content -LiteralPath (Join-Path $checks 'build.txt')
           "SHA-256 $digest" >> $env:GITHUB_STEP_SUMMARY
 
+      - name: Download the previous verified release for comparison
+        uses: actions/download-artifact@v4
+        with:
+          name: 3DArtWork-exe
+          path: ${{ runner.temp }}/blender-baseline
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: 46919034572
+
+      - name: Compare Blender scenes in both Windows editors
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $inputDir = Join-Path $env:GITHUB_WORKSPACE 'ci/stability-6/blender'
+          $old = Join-Path $env:RUNNER_TEMP 'blender-baseline/3DArtWork.exe'
+          if ((Get-FileHash -LiteralPath $old).Hash -ne '36b6b24211aeed3f3ce188e0e8cc42cbf96be156ce68c4cad4358d90e332a679') { throw 'Baseline executable has a different hash' }
+          python -c "import gzip,pathlib,sys; p=pathlib.Path(sys.argv[1]); (p/'blender-linked.glb').write_bytes(gzip.decompress((p/'linked.glb.gz').read_bytes()))" $inputDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python (Join-Path $inputDir 'check_blender.py') $env:ARTWORK_ROOT $old $inputDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run import and interface regressions
+        shell: pwsh
+        run: |
+          Set-Location -LiteralPath $env:ARTWORK_ROOT
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p poseforge-io --test material_import --test skin_import
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p artforge --bin 3d-artwork model_import_tests::real_ -- --nocapture --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Upload the standalone executable
         uses: actions/upload-artifact@v4
         with:
@@ -102,7 +138,7 @@ jobs:
       - name: Upload the complete Windows package
         uses: actions/upload-artifact@v4
         with:
-          name: 3D-Artwork-0.48.3-Stability-6-Windows-x64
+          name: 3D-Artwork-0.48.3-Stability-6-Blender-Windows-x64
           path: ${{ runner.temp }}/artwork-package/
           include-hidden-files: true
           if-no-files-found: error

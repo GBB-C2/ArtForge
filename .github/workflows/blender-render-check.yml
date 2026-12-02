@@ -1,19 +1,14 @@
-name: Compare Blender colour maps under controlled lighting
+name: Verify Blender rendering with Microsoft's DirectX Shader Compiler
 on:
   push:
     branches: [codex/stability-6-blender-render-check]
 permissions:
-  actions: read
   contents: read
+  actions: read
 jobs:
-  render:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04]
-        build: [before, after]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 18
+  check:
+    runs-on: windows-2022
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,21 +18,42 @@ jobs:
           name: 3DArtWork-exe
           path: ${{ runner.temp }}/release
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          run-id: ${{ matrix.build == 'before' && '46919034572' || '46930980905' }}
-      - name: Trace the same executable with Wine and Mesa Vulkan
-        if: runner.os == 'Linux'
-        shell: bash
-        env:
-          EXE_HASH: ${{ matrix.build == 'before' && '36b6b24211aeed3f3ce188e0e8cc42cbf96be156ce68c4cad4358d90e332a679' || '86dc089fe3c71144e3a38de3647a7922aec2a9a96e95f94eae689100cf734edf' }}
+          run-id: 46930980905
+      - name: Check signed compiler distribution and render both Blender scenes
+        shell: pwsh
         run: |
-          sudo apt-get -q update
-          sudo apt-get -q install -y --no-install-recommends wine64 mesa-vulkan-drivers xvfb xauth
-          export WINE64=/usr/lib/wine/wine64 WINEPREFIX="$RUNNER_TEMP/artwork-wine" WINEDEBUG=-all
-          export VK_ICD_FILENAMES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)"
-          xvfb-run -a bash -ec '"$WINE64" cmd /c echo ready; python ci/stability-6/blender/render_probe.py "$RUNNER_TEMP/release/3DArtWork.exe" ci/stability-6/blender/neutral "$RUNNER_TEMP/render" "$EXE_HASH"'
-      - name: Save actual frames and startup stage timings
-        uses: actions/upload-artifact@v4
+          $ErrorActionPreference = 'Stop'
+          $release = Join-Path $env:RUNNER_TEMP 'release'
+          $bin = Join-Path $release '3DArtWork.exe'
+          if ((Get-FileHash $bin).Hash -ne '86dc089fe3c71144e3a38de3647a7922aec2a9a96e95f94eae689100cf734edf') { throw 'Editor digest mismatch' }
+          $archive = Join-Path $env:RUNNER_TEMP 'dxc.zip'
+          Invoke-WebRequest -Uri 'https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2505.1/dxc_2025_07_14.zip' -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne '9ad895a6b039e3a8f8c22a1009f866800b840a74b50db9218d13319e215ea8a4') { throw 'Compiler distribution digest mismatch' }
+          $source = Join-Path $env:RUNNER_TEMP 'compiler'
+          Expand-Archive -LiteralPath $archive -DestinationPath $source
+          Copy-Item (Join-Path $source 'bin/x64/dxcompiler.dll'),(Join-Path $source 'bin/x64/dxil.dll') $release
+          $licenses = Join-Path $release 'third-party-licenses/DirectXShaderCompiler'
+          New-Item -ItemType Directory -Path $licenses -Force | Out-Null
+          Get-ChildItem $source -File | Where-Object { $_.Name -match 'LICENSE|NOTICE|README' } | Copy-Item -Destination $licenses
+          if (-not (Get-ChildItem $licenses -Filter '*LICENSE*')) { throw 'Missing license files' }
+          $out = Join-Path $env:RUNNER_TEMP 'dxc-checks'
+          $env:WGPU_DX12_COMPILER = 'dxc'
+          Set-Location -LiteralPath $release
+          $fixtures = Join-Path $env:GITHUB_WORKSPACE 'ci/stability-6/blender'
+          python (Join-Path $fixtures 'render_probe.py') $bin (Join-Path $fixtures 'neutral') $out '86dc089fe3c71144e3a38de3647a7922aec2a9a96e95f94eae689100cf734edf'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $report = Get-Content -Raw (Join-Path $out 'report.json') | ConvertFrom-Json
+          if (-not $report.'default-two'.png -or -not $report.'default-same'.png) { throw 'DirectX renderer did not write the test scenes' }
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: neutral-${{ matrix.os }}-${{ matrix.build }}
-          path: ${{ runner.temp }}/render/
+          name: blender-dxc-frames
+          path: ${{ runner.temp }}/dxc-checks/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blender-dxc-runtime
+          path: |
+            ${{ runner.temp }}/release/dxcompiler.dll
+            ${{ runner.temp }}/release/dxil.dll
+            ${{ runner.temp }}/release/third-party-licenses/
           if-no-files-found: error

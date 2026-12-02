@@ -1,0 +1,195 @@
+diff --git a/START_HERE_RU.md b/START_HERE_RU.md
+--- a/START_HERE_RU.md
++++ b/START_HERE_RU.md
+@@ -1,4 +1,8 @@
+ # Начало работы
++
++## Запуск в Windows
++
++Полностью распакуйте архив. Запустите **3DArtWork.exe** или **START_WINDOWS.cmd** в папке редактора. Установка Rust нужна только для самостоятельной сборки из исходников.
+ 
+ ## Сборка и запуск
+ 
+@@ -17,7 +21,7 @@
+ 
+ Запустите **BUILD_WINDOWS.cmd** в распакованной папке. Понадобятся Rust 1.99.1, MSVC с Windows SDK и графический драйвер. Скрипт выполняет тесты Rust, проверяет шейдеры, открывает пример проекта и выполняет самопроверку. Затем программа рендерит пробный кадр 128 × 96 на встроенном или дискретном GPU.
+ 
+-После успешной проверки в `dist` появится `3D-Artwork-0.48.3-Stability-6-Windows-x64.zip`. Внутри находятся `3D Artwork.exe`, контрольная сумма, `BUILD.txt`, пробный кадр и журнал с названием адаптера. При ошибке сборка останавливается и сообщает, какая проверка прервала выпуск. Для выборочного запуска доступны параметры `-Verify` и `-GpuCheck` у `scripts/build-release.ps1`.
++После успешной проверки в `dist` появится `3D-Artwork-0.48.3-Stability-6-Windows-x64.zip`. Внутри находятся `3DArtWork.exe`, контрольная сумма, `BUILD.txt`, пробный кадр и журнал с названием адаптера. При ошибке сборка останавливается и сообщает, какая проверка прервала выпуск. Для выборочного запуска доступны параметры `-Verify` и `-GpuCheck` у `scripts/build-release.ps1`.
+ 
+ ## Первые шаги
+ 
+diff --git a/START_WINDOWS.cmd b/START_WINDOWS.cmd
+--- a/START_WINDOWS.cmd
++++ b/START_WINDOWS.cmd
+@@ -3,6 +3,14 @@
+ chcp 65001 >nul
+ pushd "%~dp0"
+ if errorlevel 1 exit /b 1
++if not exist "%~dp03DArtWork.exe" goto build_from_source
++"%~dp03DArtWork.exe" %*
++set "ARTWORK_EXIT=%errorlevel%"
++if not "%ARTWORK_EXIT%"=="0" pause
++popd
++exit /b %ARTWORK_EXIT%
++
++:build_from_source
+ where cargo >nul 2>nul
+ if errorlevel 1 goto missing_rust
+ 
+diff --git a/addons/blender/artforge_export/__init__.py b/addons/blender/artforge_export/__init__.py
+--- a/addons/blender/artforge_export/__init__.py
++++ b/addons/blender/artforge_export/__init__.py
+@@ -99,16 +99,19 @@
+ 
+ 
+ def editor_program(configured):
++    names = ("3DArtWork", "3D Artwork", "3d-artwork", "artforge")
+     if configured:
+         path = Path(bpy.path.abspath(configured))
+-        if path.is_file() or path.name.lower() not in {"artforge", "artforge.exe"}:
++        if path.is_file() or path.suffix.lower() not in ("", ".exe"):
+             return str(path)
+-        suffix = path.suffix
+-        for name in ("3D Artwork", "3d-artwork"):
+-            renamed = path.with_name(name + suffix)
+-            if renamed.is_file():
+-                return str(renamed)
+-    return shutil.which("3D Artwork") or shutil.which("3d-artwork") or shutil.which("artforge")
++        basename = path.stem.lower()
++        if basename in {name.lower() for name in names}:
++            for name in names:
++                candidate = path.with_name(name + path.suffix)
++                if candidate.is_file():
++                    return str(candidate)
++        return str(path)
++    return next((found for name in names if (found := shutil.which(name))), None)
+ 
+ 
+ class ArtForgePreferences(AddonPreferences):
+diff --git a/crates/app/build.rs b/crates/app/build.rs
+--- a/crates/app/build.rs
++++ b/crates/app/build.rs
+@@ -7,7 +7,7 @@
+             .set_icon("assets/app-icon.ico")
+             .set("ProductName", product::NAME)
+             .set("FileDescription", product::NAME)
+-            .set("OriginalFilename", "3D Artwork.exe")
++            .set("OriginalFilename", "3DArtWork.exe")
+             .compile()?;
+     }
+     Ok(())
+diff --git a/docs/BLENDER_EXPORT.md b/docs/BLENDER_EXPORT.md
+--- a/docs/BLENDER_EXPORT.md
++++ b/docs/BLENDER_EXPORT.md
+@@ -15,7 +15,7 @@
+ - **Выделенные объекты** передаёт выделение вместе со скелетом меша. Арматура попадёт в GLB, даже если она скрыта или заблокирована для выделения.
+ - **Анимация** запекает движение в диапазоне кадров активной сцены. Первый кадр диапазона становится началом клипа в 3D Artwork. Отключите её, чтобы сохранить положение объектов и позу скелета на текущем кадре.
+ - **Запечь модификаторы мешей с ключами формы** включает вычисление модификаторов и для этих мешей. Используйте этот параметр, когда нужен видимый результат стека. Изменение топологии может удалить ключи формы из экспортированной копии. По умолчанию аддон сохраняет ключи формы, а у обычных мешей учитывает видимые модификаторы.
+-- **Открыть в 3D Artwork** запускает редактор с сохранённым GLB. При первом использовании укажите путь к `3D Artwork.exe`. Если редактор доступен через `PATH`, поле можно оставить пустым.
++- **Открыть в 3D Artwork** запускает редактор с сохранённым GLB. При первом использовании укажите путь к `3DArtWork.exe`. Если редактор доступен через `PATH`, поле можно оставить пустым.
+ 
+ Чтобы добавить результат в уже открытый проект 3D Artwork, перетащите GLB в сцену или выберите **Проект → Импорт**. Добавление можно отменить через **Ctrl+Z**.
+ 
+@@ -29,4 +29,4 @@
+ blender --command extension build --source-dir addons/blender/artforge_export --output-dir .
+ ```
+ 
+-Blender создаст файл `artforge_export-1.0.2.zip`. Скрипт сборки Windows также кладёт установочный архив `3D-Artwork-Blender.zip` рядом с `3D Artwork.exe`.
++Blender создаст файл `artforge_export-1.0.2.zip`. Скрипт сборки Windows также кладёт установочный архив `3D-Artwork-Blender.zip` рядом с `3DArtWork.exe`.
+diff --git a/docs/IMPORT_PROFILE.md b/docs/IMPORT_PROFILE.md
+--- a/docs/IMPORT_PROFILE.md
++++ b/docs/IMPORT_PROFILE.md
+@@ -104,7 +104,7 @@
+ Текстовый отчёт группирует уменьшения по исходному и конечному размеру. Для списка каждой карты:
+ 
+ ```powershell
+-& ".\3D Artwork.exe" --import-report "model.glb" > import-report.json
++& ".\3DArtWork.exe" --import-report "model.glb" > import-report.json
+ ```
+ 
+ В `report.texture_reductions` записаны `texture_id`, `name`, `original_size` и `imported_size`. `texture_id` относится к импортируемой модели до объединения со сценой. Одинаковые имена разных изображений не объединяются; промежуточные размеры одной карты не повторяются.
+diff --git a/docs/VALIDATION.md b/docs/VALIDATION.md
+--- a/docs/VALIDATION.md
++++ b/docs/VALIDATION.md
+@@ -16,4 +16,4 @@
+ blender -b --factory-startup --python-exit-code 1 -P scripts/test_fbx_roundtrip.py -- target/release/3d-artwork
+ ```
+ 
+-В Windows укажите путь к `3D Artwork.exe` в кавычках. [Сборка](../START_HERE_RU.md) · [Обмен с Blender](BLENDER_EXPORT.md).
++В Windows укажите путь к `3DArtWork.exe` в кавычках. [Сборка](../START_HERE_RU.md) · [Обмен с Blender](BLENDER_EXPORT.md).
+diff --git a/docs/VIDEO_MORPHS.md b/docs/VIDEO_MORPHS.md
+--- a/docs/VIDEO_MORPHS.md
++++ b/docs/VIDEO_MORPHS.md
+@@ -11,7 +11,7 @@
+ 
+ ### FFmpeg и пределы
+ 
+-Для **первичного импорта** нужен [FFmpeg](https://ffmpeg.org/download.html). В Windows поместите `ffmpeg.exe` рядом с исполняемым `3D Artwork.exe`, добавьте его папку в `PATH` либо задайте `ARTFORGE_FFMPEG` как полный путь к файлу. FFmpeg не включён в архив. Воспроизведение и рендер уже встроенных кадров не требуют FFmpeg.
++Для **первичного импорта** нужен [FFmpeg](https://ffmpeg.org/download.html). В Windows поместите `ffmpeg.exe` рядом с исполняемым `3DArtWork.exe`, добавьте его папку в `PATH` либо задайте `ARTFORGE_FFMPEG` как полный путь к файлу. FFmpeg не включён в архив. Воспроизведение и рендер уже встроенных кадров не требуют FFmpeg.
+ 
+ Клип преобразуется в JPEG: 24 кадра/с, не больше 1024 пикселей по стороне, до 60 секунд и 64 МиБ сжатых кадров. В проекте допустимы до 16 клипов и суммарно 128 МиБ сжатого видео. Слишком длинный или большой клип отклоняется с сообщением, а не молча обрезается. Импорт ограничен тремя минутами. Сохраняется отображаемое соотношение сторон, включая анаморфное видео; выходные пиксели квадратные. Для быстрого предпросмотра на слабой машине используйте небольшие ролики.
+ 
+diff --git a/scripts/build-release.ps1 b/scripts/build-release.ps1
+--- a/scripts/build-release.ps1
++++ b/scripts/build-release.ps1
+@@ -85,7 +85,7 @@
+         $Checks.Add("128 x 96 PNG verified. See checks/gpu.png and checks/hardware-render.stderr.txt for the adapter.")
+     }
+     if ($Checks.Count -eq 0) { $Checks.Add("No optional tests requested.") }
+-    Copy-Item -LiteralPath $Binary -Destination (Join-Path $Package "3D Artwork.exe")
++    Copy-Item -LiteralPath $Binary -Destination (Join-Path $Package "3DArtWork.exe")
+     $AddonSource = Join-Path $ProjectRoot "addons/blender/artforge_export"
+     $AddonFiles = @((Join-Path $AddonSource "blender_manifest.toml"), (Join-Path $AddonSource "__init__.py"))
+     Compress-Archive -LiteralPath $AddonFiles -DestinationPath (Join-Path $Package "3D-Artwork-Blender.zip") -CompressionLevel Optimal
+@@ -102,7 +102,7 @@
+ Это переносимая сборка приложения. Для её запуска Rust не нужен.
+ 
+ 1. Полностью распакуйте архив в папку, доступную для записи.
+-2. Запустите START_WINDOWS.cmd или 3D Artwork.exe.
++2. Запустите START_WINDOWS.cmd или 3DArtWork.exe.
+ 3. Для импорта откройте GLB, glTF, FBX или OBJ.
+    Для экспорта из Blender установите 3D-Artwork-Blender.zip и выберите «Файл → Экспорт → 3D Artwork (.glb)».
+    Подробности в docs/BLENDER_EXPORT.md.
+@@ -121,7 +121,7 @@
+ setlocal
+ pushd "%~dp0"
+ if errorlevel 1 exit /b 1
+-"%~dp03D Artwork.exe" %*
++"%~dp03DArtWork.exe" %*
+ set "POSEFORGE_EXIT=%errorlevel%"
+ if not "%POSEFORGE_EXIT%"=="0" pause
+ popd
+@@ -134,14 +134,14 @@
+ $RustVersion
+ $CargoVersion
+ 
+-Run START_WINDOWS.cmd or 3D Artwork.exe. Rust is not required to run this package.
++Run START_WINDOWS.cmd or 3DArtWork.exe. Rust is not required to run this package.
+ Checks performed by this build:
+ $($Checks -join [Environment]::NewLine)
+ See docs/VALIDATION.md for the scope of evidence shipped with these sources.
+ A compatible graphics driver is required. No GUI framework runtime is bundled.
+ "@ | Set-Content -LiteralPath (Join-Path $Package "BUILD.txt") -Encoding UTF8
+-    $Digest = (Get-FileHash -LiteralPath (Join-Path $Package "3D Artwork.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
+-    "$Digest  3D Artwork.exe" | Set-Content -LiteralPath (Join-Path $Package "SHA256SUMS.txt") -Encoding ASCII
++    $Digest = (Get-FileHash -LiteralPath (Join-Path $Package "3DArtWork.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
++    "$Digest  3DArtWork.exe" | Set-Content -LiteralPath (Join-Path $Package "SHA256SUMS.txt") -Encoding ASCII
+     Compress-Archive -LiteralPath $Package -DestinationPath $PendingArchive -CompressionLevel Optimal
+     # Publish only a completed archive. A failed run keeps its diagnostic files.
+     if ([IO.File]::Exists($Archive)) {
+diff --git a/scripts/test_blender_export.py b/scripts/test_blender_export.py
+--- a/scripts/test_blender_export.py
++++ b/scripts/test_blender_export.py
+@@ -175,6 +175,11 @@
+     legacy.touch()
+     assert editor_program(str(legacy)) == str(legacy)
+     assert editor_program(str(current)) == str(current)
++    packaged = directory / "3DArtWork.exe"
++    packaged.touch()
++    assert editor_program(str(packaged)) == str(packaged)
++    current.unlink()
++    assert editor_program(str(current)) == str(packaged)
+     assert bpy.ops.export_scene.artforge.get_rna_type().name == "Export to 3D Artwork"
+ 
+ 

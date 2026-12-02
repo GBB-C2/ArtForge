@@ -1,0 +1,3 @@
+*.patch -text
+*.glb -text
+*.gz -text

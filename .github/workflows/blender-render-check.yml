@@ -1,4 +1,4 @@
-name: Render the previous Blender material on native DirectX for comparison
+name: Open Blender GLB in the packaged Windows editor
 on:
   push:
     branches: [codex/stability-6-blender-render-check]
@@ -6,7 +6,7 @@ permissions:
   contents: read
   actions: read
 jobs:
-  reference:
+  window:
     runs-on: windows-2022
     timeout-minutes: 7
     steps:
@@ -15,30 +15,17 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: 3DArtWork-exe
-          path: ${{ runner.temp }}/reference
+          name: 3D-Artwork-0.48.3-Stability-6-Blender-Windows-x64
+          path: ${{ runner.temp }}/portable
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          run-id: 46919034572
-      - uses: actions/download-artifact@v4
-        with:
-          name: blender-dxc-runtime
-          path: ${{ runner.temp }}/reference
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          run-id: 46934093540
-      - name: Save real reference frames from the earlier edition
+          run-id: 46934444343
+      - name: Launch the editor with a real Blender GLB and check its window
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          $root = Join-Path $env:RUNNER_TEMP 'reference'
-          $out = Join-Path $env:RUNNER_TEMP 'frames'
-          $fixtures = Join-Path $env:GITHUB_WORKSPACE 'ci/stability-6/blender'
-          Set-Location -LiteralPath $root
-          $env:WGPU_DX12_COMPILER = 'dxc'
-          python (Join-Path $fixtures 'render_probe.py') (Join-Path $root '3DArtWork.exe') (Join-Path $fixtures 'neutral') $out '36b6b24211aeed3f3ce188e0e8cc42cbf96be156ce68c4cad4358d90e332a679'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $report = Get-Content -Raw (Join-Path $out 'report.json') | ConvertFrom-Json
-          if (-not $report.'default-two'.png -or -not $report.'default-same'.png) { throw 'Reference frame missing' }
+          python ci/stability-6/blender/window_probe.py "$env:RUNNER_TEMP/portable/3D-Artwork" "$env:RUNNER_TEMP/window"
+          exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: native-before-frames
-          path: ${{ runner.temp }}/frames/
+          name: blender-window-trace
+          path: ${{ runner.temp }}/window/

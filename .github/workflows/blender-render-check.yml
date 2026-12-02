@@ -1,4 +1,4 @@
-name: Verify Blender rendering with Microsoft's DirectX Shader Compiler
+name: Render the previous Blender material on native DirectX for comparison
 on:
   push:
     branches: [codex/stability-6-blender-render-check]
@@ -6,9 +6,9 @@ permissions:
   contents: read
   actions: read
 jobs:
-  check:
+  reference:
     runs-on: windows-2022
-    timeout-minutes: 12
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@v4
         with:
@@ -16,44 +16,29 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: 3DArtWork-exe
-          path: ${{ runner.temp }}/release
+          path: ${{ runner.temp }}/reference
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          run-id: 46930980905
-      - name: Check signed compiler distribution and render both Blender scenes
+          run-id: 46919034572
+      - uses: actions/download-artifact@v4
+        with:
+          name: blender-dxc-runtime
+          path: ${{ runner.temp }}/reference
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: 46934093540
+      - name: Save real reference frames from the earlier edition
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $release = Join-Path $env:RUNNER_TEMP 'release'
-          $bin = Join-Path $release '3DArtWork.exe'
-          if ((Get-FileHash $bin).Hash -ne '86dc089fe3c71144e3a38de3647a7922aec2a9a96e95f94eae689100cf734edf') { throw 'Editor digest mismatch' }
-          $archive = Join-Path $env:RUNNER_TEMP 'dxc.zip'
-          Invoke-WebRequest -Uri 'https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2505.1/dxc_2025_07_14.zip' -OutFile $archive
-          if ((Get-FileHash $archive).Hash -ne '9ad895a6b039e3a8f8c22a1009f866800b840a74b50db9218d13319e215ea8a4') { throw 'Compiler distribution digest mismatch' }
-          $source = Join-Path $env:RUNNER_TEMP 'compiler'
-          Expand-Archive -LiteralPath $archive -DestinationPath $source
-          Copy-Item (Join-Path $source 'bin/x64/dxcompiler.dll'),(Join-Path $source 'bin/x64/dxil.dll') $release
-          $licenses = Join-Path $release 'third-party-licenses/DirectXShaderCompiler'
-          New-Item -ItemType Directory -Path $licenses -Force | Out-Null
-          Get-ChildItem $source -File | Where-Object { $_.Name -match 'LICENSE|NOTICE|README' } | Copy-Item -Destination $licenses
-          if (-not (Get-ChildItem $licenses -Filter '*LICENSE*')) { throw 'Missing license files' }
-          $out = Join-Path $env:RUNNER_TEMP 'dxc-checks'
-          $env:WGPU_DX12_COMPILER = 'dxc'
-          Set-Location -LiteralPath $release
+          $root = Join-Path $env:RUNNER_TEMP 'reference'
+          $out = Join-Path $env:RUNNER_TEMP 'frames'
           $fixtures = Join-Path $env:GITHUB_WORKSPACE 'ci/stability-6/blender'
-          python (Join-Path $fixtures 'render_probe.py') $bin (Join-Path $fixtures 'neutral') $out '86dc089fe3c71144e3a38de3647a7922aec2a9a96e95f94eae689100cf734edf'
+          Set-Location -LiteralPath $root
+          $env:WGPU_DX12_COMPILER = 'dxc'
+          python (Join-Path $fixtures 'render_probe.py') (Join-Path $root '3DArtWork.exe') (Join-Path $fixtures 'neutral') $out '36b6b24211aeed3f3ce188e0e8cc42cbf96be156ce68c4cad4358d90e332a679'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $report = Get-Content -Raw (Join-Path $out 'report.json') | ConvertFrom-Json
-          if (-not $report.'default-two'.png -or -not $report.'default-same'.png) { throw 'DirectX renderer did not write the test scenes' }
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: blender-dxc-frames
-          path: ${{ runner.temp }}/dxc-checks/
+          if (-not $report.'default-two'.png -or -not $report.'default-same'.png) { throw 'Reference frame missing' }
       - uses: actions/upload-artifact@v4
         with:
-          name: blender-dxc-runtime
-          path: |
-            ${{ runner.temp }}/release/dxcompiler.dll
-            ${{ runner.temp }}/release/dxil.dll
-            ${{ runner.temp }}/release/third-party-licenses/
-          if-no-files-found: error
+          name: native-before-frames
+          path: ${{ runner.temp }}/frames/

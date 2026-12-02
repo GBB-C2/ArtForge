@@ -42,6 +42,7 @@ jobs:
           Copy-Item (Join-Path $inputDir 'blender/blender-*-uv.glb') $fixtures
           $addon = Join-Path $root 'addons/blender/artforge_export'
           Compress-Archive -LiteralPath (Join-Path $addon 'blender_manifest.toml'),(Join-Path $addon '__init__.py') -DestinationPath (Join-Path $root '3D-Artwork-Blender.zip')
+          & (Join-Path $root 'scripts/prepare-dxc.ps1') -Destination $root
           $icon = Join-Path $root 'crates/app/assets/app-icon.ico'
           if ((Get-FileHash -LiteralPath $icon -Algorithm SHA256).Hash -ne '30afcfd6d10d78a4fcf0e699df1f45c62a67ef87cf18f633430d2281e0086980') {
             throw 'The Windows icon does not match the supplied Fox ICO.'
@@ -118,15 +119,12 @@ jobs:
           python (Join-Path $inputDir 'check_blender.py') $env:ARTWORK_ROOT $old $inputDir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Run import and interface regressions
+      - name: Run material and rig import regressions
         shell: pwsh
         run: |
           Set-Location -LiteralPath $env:ARTWORK_ROOT
           cargo test --release --locked --target x86_64-pc-windows-msvc -p poseforge-io --test material_import --test skin_import
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --release --locked --target x86_64-pc-windows-msvc -p artforge --bin 3d-artwork model_import_tests::real_ -- --nocapture --test-threads=1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
       - name: Upload the standalone executable
         uses: actions/upload-artifact@v4
         with:

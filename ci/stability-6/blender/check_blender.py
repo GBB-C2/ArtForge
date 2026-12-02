@@ -1,5 +1,6 @@
 """Exercise the previous and current Windows releases with Blender-authored GLBs."""
 import json
+import os
 from pathlib import Path
 import statistics
 import struct
@@ -67,17 +68,21 @@ def main():
                        "ms": timings, "median_after_warmup_ms": {k: statistics.median(v[1:]) for k, v in timings.items()}}
     print("Linked Blender scene:", json.dumps(stats["linked"]), flush=True)
 
+    assert "WGPU_DX12_COMPILER" not in os.environ and Path.cwd().resolve() != binary.parent
     renders = {}
-    for label, exe, variant in [("after", binary, "two"), ("after", binary, "same"), ("before", previous, "two")]:
-        name = f"blender-{variant}-{label}"
-        try:
-            command(exe, ["--render", fixtures / f"blender-{variant}-uv.glb", checks / (name + ".png"), 256, 256], timeout=90)
-            assert (checks / (name + ".png")).read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
-            renders[name] = "ok"
-        except (RuntimeError, subprocess.TimeoutExpired) as error:
-            renders[name] = str(error)[-1500:]
-            print("Render:", renders[name], flush=True)
-            break
+    stats["render_ms"] = {}
+    for variant in ["two", "same"]:
+        name = f"blender-{variant}-after"
+        fixture = inputs / "neutral" / f"blender-{variant}-uv.glb"
+        png = checks / (name + ".png")
+        _, ms = command(binary, ["--render", fixture, png, 256, 256], timeout=60)
+        data = png.read_bytes()
+        assert data[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", data[16:24]) == (256, 256)
+        renders[name] = "ok"
+        stats["render_ms"][name] = round(ms, 2)
+        if variant == "two":
+            (checks / "blender-texture-test.glb").write_bytes(fixture.read_bytes())
+        print("Native DirectX PNG:", name, round(ms), "ms", flush=True)
     stats["renders"] = renders
     (checks / "blender-checks.json").write_text(json.dumps(stats, indent=2, ensure_ascii=False), encoding="utf-8")
     print("Blender material binding and round-trip checks passed.", flush=True)

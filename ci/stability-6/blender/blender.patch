@@ -542,9 +542,56 @@
  }
  
  #[test]
+--- a/crates/render/src/lib.rs
++++ b/crates/render/src/lib.rs
+@@ -1041,10 +1041,34 @@
+     pub fn frame_stats(&self) -> FrameStats {
+         self.frame_stats
+     }
++    fn graphics_instance() -> wgpu::Instance {
++        let descriptor = wgpu::InstanceDescriptor::from_env_or_default();
++        #[cfg(target_os = "windows")]
++        let descriptor = {
++            let mut descriptor = descriptor;
++            // Blender can launch the editor with a different working directory.
++            // Both the window and offscreen export use the compiler beside our EXE.
++            if std::env::var_os("WGPU_DX12_COMPILER").is_none() {
++                if let Ok(exe) = std::env::current_exe() {
++                    let compiler = exe.with_file_name("dxcompiler.dll");
++                    let validator = exe.with_file_name("dxil.dll");
++                    if compiler.is_file() && validator.is_file() {
++                        descriptor.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::DynamicDxc {
++                            dxc_path: compiler.to_string_lossy().into_owned(),
++                            dxil_path: validator.to_string_lossy().into_owned(),
++                        };
++                    }
++                }
++            }
++            descriptor
++        };
++        wgpu::Instance::new(&descriptor)
++    }
++
+     pub fn prepare_window(window: Arc<Window>) -> Result<RendererStartup, String> {
+         let size = window.inner_size();
+         gpu_log(format_args!("GPU: создание контекста и поверхности окна"));
+-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::from_env_or_default());
++        let instance = Self::graphics_instance();
+         let surface = instance.create_surface(window).map_err(|e| e.to_string())?;
+         Ok(RendererStartup {instance,surface,width:size.width.max(1),height:size.height.max(1)})
+     }
+@@ -1053,7 +1077,7 @@
+     }
+     pub async fn headless(width: u32, height: u32) -> Result<Self, String> {
+         Self::initialize(
+-            wgpu::Instance::new(&wgpu::InstanceDescriptor::from_env_or_default()),
++            Self::graphics_instance(),
+             None,
+             width.max(1),
+             height.max(1),
 --- a/docs/BLENDER_EXPORT.md
 +++ b/docs/BLENDER_EXPORT.md
-@@ -21,6 +21,10 @@
+@@ -21,6 +21,12 @@
  
  Стандартные материалы Principled BSDF с изображениями переносятся в пределах glTF. Для процедурных текстур заранее запеките нужные карты в изображения. WebP-текстуры аддон встраивает в GLB в формате PNG. Запечённые движения переносятся в виде ключей. Исходные ограничения и драйверы остаются в Blender.
  
@@ -552,6 +599,57 @@
 +
 +В Windows команда `3DArtWork.exe --import-report model.glb` показывает результат без открытия окна. В списке `images` указаны имена и размеры загруженных изображений. В списке `material_maps` для каждого материала указаны идентификаторы изображений, назначенных на его каналы. Значение `null` означает, что для канала используется значение материала.
 +
++В Windows распакуйте всю переносимую сборку. Оставьте `dxcompiler.dll` и `dxil.dll` рядом с `3DArtWork.exe`. Редактор сам находит эти библиотеки при запуске из Blender и при выводе PNG. Они нужны для проверенного режима DirectX 12 на программном драйвере Microsoft Basic Render Driver.
++
  ## Сборка аддона из исходников
  
  Из корня проекта выполните:
+--- a/scripts/build-release.ps1
++++ b/scripts/build-release.ps1
+@@ -68,6 +68,9 @@
+     $CheckFolder = Join-Path $Package "checks"
+     $RelativeChecks = "$RelativeStage/$PackageName/checks"
+     New-Item -ItemType Directory -Path $Package -Force | Out-Null
++    Copy-Item -LiteralPath $Binary -Destination (Join-Path $Package "3DArtWork.exe")
++    $Binary = Join-Path $Package "3DArtWork.exe"
++    & (Join-Path $PSScriptRoot "prepare-dxc.ps1") -Destination $Package
+     if ($Verify -or $GpuCheck) {
+         New-Item -ItemType Directory -Path $CheckFolder | Out-Null
+     }
+@@ -85,7 +88,6 @@
+         $Checks.Add("128 x 96 PNG verified. See checks/gpu.png and checks/hardware-render.stderr.txt for the adapter.")
+     }
+     if ($Checks.Count -eq 0) { $Checks.Add("No optional tests requested.") }
+-    Copy-Item -LiteralPath $Binary -Destination (Join-Path $Package "3DArtWork.exe")
+     $AddonSource = Join-Path $ProjectRoot "addons/blender/artforge_export"
+     $AddonFiles = @((Join-Path $AddonSource "blender_manifest.toml"), (Join-Path $AddonSource "__init__.py"))
+     Compress-Archive -LiteralPath $AddonFiles -DestinationPath (Join-Path $Package "3D-Artwork-Blender.zip") -CompressionLevel Optimal
+--- /dev/null
++++ b/scripts/prepare-dxc.ps1
+@@ -0,0 +1,26 @@
++# Package the same pinned Microsoft x64 shader compiler used by the Windows render check.
++param([Parameter(Mandatory=$true)][string]$Destination)
++$ErrorActionPreference = 'Stop'
++$stage = Join-Path ([System.IO.Path]::GetTempPath()) ('3DArtwork-DXC-' + [guid]::NewGuid().ToString('N'))
++New-Item -ItemType Directory -Path $stage | Out-Null
++try {
++    $archive = Join-Path $stage 'dxc.zip'
++    $url = 'https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2505.1/dxc_2025_07_14.zip'
++    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $archive
++    $expected = '9ad895a6b039e3a8f8c22a1009f866800b840a74b50db9218d13319e215ea8a4'
++    if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
++        throw 'Microsoft DXC archive does not match the pinned release.'
++    }
++    $source = Join-Path $stage 'dxc'
++    Expand-Archive -LiteralPath $archive -DestinationPath $source
++    $licenses = Join-Path $Destination 'third-party-licenses/DirectXShaderCompiler'
++    New-Item -ItemType Directory -Path $licenses -Force | Out-Null
++    foreach ($name in @('LICENSE-LLVM.txt', 'LICENSE-MIT.txt', 'LICENSE-MS.txt')) {
++        Copy-Item -LiteralPath (Join-Path $source $name) -Destination $licenses -Force
++    }
++    foreach ($name in @('dxcompiler.dll', 'dxil.dll')) {
++        Copy-Item -LiteralPath (Join-Path $source "bin/x64/$name") -Destination $Destination -Force
++    }
++} finally {
++    Remove-Item -LiteralPath $stage -Recurse -Force
++}

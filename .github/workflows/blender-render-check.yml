@@ -1,0 +1,51 @@
+name: Trace Blender material renders with built Windows executables
+on:
+  push:
+    branches: [codex/stability-6-blender-render-check]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  render:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+        build: [before, after]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: 3DArtWork-exe
+          path: ${{ runner.temp }}/release
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ matrix.build == 'before' && '46919034572' || '46930980905' }}
+      - name: Trace native Windows renderer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          EXE_HASH: ${{ matrix.build == 'before' && '36b6b24211aeed3f3ce188e0e8cc42cbf96be156ce68c4cad4358d90e332a679' || '86dc089fe3c71144e3a38de3647a7922aec2a9a96e95f94eae689100cf734edf' }}
+        run: |
+          python ci/stability-6/blender/render_probe.py "$env:RUNNER_TEMP/release/3DArtWork.exe" ci/stability-6/blender "$env:RUNNER_TEMP/render" $env:EXE_HASH
+          exit $LASTEXITCODE
+      - name: Trace the same executable with Wine and Mesa Vulkan
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          EXE_HASH: ${{ matrix.build == 'before' && '36b6b24211aeed3f3ce188e0e8cc42cbf96be156ce68c4cad4358d90e332a679' || '86dc089fe3c71144e3a38de3647a7922aec2a9a96e95f94eae689100cf734edf' }}
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q install -y --no-install-recommends wine64 mesa-vulkan-drivers xvfb xauth
+          export WINE64=/usr/lib/wine/wine64 WINEPREFIX="$RUNNER_TEMP/artwork-wine" WINEDEBUG=-all
+          export VK_ICD_FILENAMES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)"
+          xvfb-run -a bash -ec '"$WINE64" cmd /c echo ready; python ci/stability-6/blender/render_probe.py "$RUNNER_TEMP/release/3DArtWork.exe" ci/stability-6/blender "$RUNNER_TEMP/render" "$EXE_HASH"'
+      - name: Save actual frames and startup stage timings
+        uses: actions/upload-artifact@v4
+        with:
+          name: render-${{ matrix.os }}-${{ matrix.build }}
+          path: ${{ runner.temp }}/render/
+          if-no-files-found: error

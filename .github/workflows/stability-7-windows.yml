@@ -1,0 +1,130 @@
+name: Blender materials, diagnostics and Windows x64
+on:
+  push:
+    branches:
+      - codex/stability-7-blender
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Prepare the verified Stability 6 source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $inputDir = Join-Path $env:GITHUB_WORKSPACE 'ci/stability-6'
+          $archive = Join-Path $inputDir '3D-Artwork-0.48.3-Stability-6-source.tar.xz'
+          $expected = '391a81583464f397f490a21a989c63dc846283ae0deb77bf16d0b59e3e46452b'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+            throw 'The downloaded source archive did not match its verified digest.'
+          }
+          $package = Join-Path $env:RUNNER_TEMP 'artwork-package'
+          $root = Join-Path $package '3D-Artwork'
+          New-Item -ItemType Directory -Path $package | Out-Null
+          python -m tarfile -e $archive $package
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Location -LiteralPath $root
+          git -c core.autocrlf=false apply --whitespace=nowarn (Join-Path $inputDir 'windows.patch')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -c core.autocrlf=false apply --whitespace=nowarn (Join-Path $inputDir 'blender/blender.patch')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $fixtures = Join-Path $root 'crates/io/tests/fixtures'
+          Copy-Item (Join-Path $inputDir 'blender/blender-*-uv.glb') $fixtures
+          git -c core.autocrlf=false apply --whitespace=nowarn (Join-Path $env:GITHUB_WORKSPACE 'ci/stability-7/stability7.patch')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $addon = Join-Path $root 'addons/blender/artforge_export'
+          Compress-Archive -Path (Join-Path $addon '*.py'),(Join-Path $addon 'blender_manifest.toml') -DestinationPath (Join-Path $root '3D-Artwork-Blender.zip')
+          & (Join-Path $root 'scripts/prepare-dxc.ps1') -Destination $root
+          $icon = Join-Path $root 'crates/app/assets/app-icon.ico'
+          if ((Get-FileHash -LiteralPath $icon -Algorithm SHA256).Hash -ne '30afcfd6d10d78a4fcf0e699df1f45c62a67ef87cf18f633430d2281e0086980') {
+            throw 'The Windows icon does not match the supplied Fox ICO.'
+          }
+          "ARTWORK_ROOT=$root" >> $env:GITHUB_ENV
+          "CARGO_TARGET_DIR=$env:RUNNER_TEMP\artwork-target" >> $env:GITHUB_ENV
+
+      - name: Build the native release executable
+        shell: pwsh
+        run: |
+          Set-Location -LiteralPath $env:ARTWORK_ROOT
+          rustc --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --locked --target x86_64-pc-windows-msvc --bin 3d-artwork
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $binary = Join-Path $env:CARGO_TARGET_DIR 'x86_64-pc-windows-msvc/release/3d-artwork.exe'
+          Copy-Item -LiteralPath $binary -Destination (Join-Path $env:ARTWORK_ROOT '3DArtWork.exe')
+
+      - name: Check the executable, icon resources, shaders and example project
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $binary = Join-Path $env:ARTWORK_ROOT '3DArtWork.exe'
+          $icon = Join-Path $env:ARTWORK_ROOT 'crates/app/assets/app-icon.ico'
+          $checks = Join-Path $env:ARTWORK_ROOT 'checks'
+          New-Item -Path $checks -ItemType Directory | Out-Null
+          python ci/stability-6/verify_pe.py $binary $icon (Join-Path $checks 'binary.json')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          function Check-Editor([string]$name, [string[]]$arguments) {
+            $stdout = Join-Path $checks "$name.stdout.txt"
+            $stderr = Join-Path $checks "$name.stderr.txt"
+            $process = Start-Process -FilePath $binary -WorkingDirectory $env:ARTWORK_ROOT -ArgumentList $arguments -RedirectStandardOutput $stdout -RedirectStandardError $stderr -NoNewWindow -PassThru
+            if (-not $process.WaitForExit(180000)) {
+              $process.Kill()
+              $process.WaitForExit()
+              throw "$name timed out"
+            }
+            $process.Refresh()
+            if ($process.ExitCode -ne 0) {
+              Get-Content -LiteralPath $stdout,$stderr | Out-Host
+              throw "$name failed with exit code $($process.ExitCode)"
+            }
+            Write-Host "$name passed"
+          }
+          Check-Editor 'shaders' @('--check-shaders')
+          Check-Editor 'example' @('--validate', 'examples/orbit-atelier.3dart')
+          Check-Editor 'self-check' @('--self-check', 'checks/self-check')
+          if (-not (Test-Path -LiteralPath (Join-Path $checks 'self-check/self-check.3dart') -PathType Leaf)) {
+            throw 'Self-check did not write the round-tripped project.'
+          }
+          Remove-Item -LiteralPath (Join-Path $checks 'self-check') -Recurse -Force
+          $digest = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$digest  3DArtWork.exe" | Set-Content -LiteralPath (Join-Path $env:ARTWORK_ROOT 'SHA256SUMS.txt') -Encoding ascii
+          "GitHub Actions build $env:GITHUB_RUN_ID, revision $env:GITHUB_SHA" | Set-Content -LiteralPath (Join-Path $checks 'build.txt')
+          "SHA-256 $digest" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Check Blender materials, Russian diagnostics and DirectX rendering
+        shell: pwsh
+        run: |
+          python ci/stability-7/check.py $env:ARTWORK_ROOT
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run import and cancellation regressions
+        shell: pwsh
+        run: |
+          Set-Location -LiteralPath $env:ARTWORK_ROOT
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p poseforge-io --test material_import --test skin_import -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload the standalone executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: 3DArtWork-exe
+          path: ${{ runner.temp }}/artwork-package/3D-Artwork/3DArtWork.exe
+          if-no-files-found: error
+          compression-level: 6
+
+      - name: Upload the complete Windows package
+        uses: actions/upload-artifact@v4
+        with:
+          name: 3D-Artwork-0.48.3-Stability-7-Blender-Windows-x64
+          path: ${{ runner.temp }}/artwork-package/
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 6

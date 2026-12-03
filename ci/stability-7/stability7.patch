@@ -1,3 +1,26 @@
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1676,6 +1676,7 @@
+  "glam",
+  "gltf",
+  "image",
++ "png",
+  "polysmelt",
+  "poseforge-core",
+  "serde",
+diff --git a/START_HERE_RU.md b/START_HERE_RU.md
+--- a/START_HERE_RU.md
++++ b/START_HERE_RU.md
+@@ -3,6 +3,8 @@
+ ## Запуск в Windows
+ 
+ Полностью распакуйте архив. Запустите **3DArtWork.exe** или **START_WINDOWS.cmd** в папке редактора. Установка Rust нужна только для самостоятельной сборки из исходников.
++
++Если импорт задерживается, запустите `TRACE_IMPORT.cmd` и откройте модель. В окне запуска будет указан путь к журналу JSONL. В нём записываются чтение модели, декодирование изображений, загрузка текстур на GPU и первый показ кадра после импорта. Записи начала и окончания можно сопоставить по `pid` и `id`. Поле `elapsed_ms` показывает миллисекунды. Кнопка «Отмена» или Esc останавливает импорт.
+ 
+ ## Сборка и запуск
+ 
 diff --git a/TRACE_IMPORT.cmd b/TRACE_IMPORT.cmd
 new file mode 100644
 --- /dev/null
@@ -10,6 +33,239 @@ new file mode 100644
 +"%~dp03DArtWork.exe" %*
 +echo %ARTWORK_IMPORT_TRACE%
 +pause
+diff --git a/addons/blender/artforge_export/__init__.py b/addons/blender/artforge_export/__init__.py
+--- a/addons/blender/artforge_export/__init__.py
++++ b/addons/blender/artforge_export/__init__.py
+@@ -9,7 +9,8 @@
+ from tempfile import TemporaryDirectory
+ 
+ import bpy
+-from bpy.props import BoolProperty, StringProperty
++from bpy.props import BoolProperty, IntProperty, StringProperty
++from .material_check import scan
+ from bpy.types import AddonPreferences, Operator
+ from bpy_extras.io_utils import ExportHelper
+ 
+@@ -127,6 +128,45 @@
+         self.layout.prop(self, "executable")
+ 
+ 
++_ROW_TEXT = {
++    "image": "Image to export",
++    "missing": "File missing. Locate or pack the image",
++    "empty": "Choose an image for this node",
++    "bake": "Bake this input to an image",
++    "review": "Check the node result in glTF",
++}
++
++class CheckArtForgeMaterials(Operator):
++    bl_idname = "export_scene.artforge_check_materials"
++    bl_label = "Check Materials"
++    bl_description = "Inspect images and procedural inputs before exporting the GLB"
++    selected_only: BoolProperty(name="Selected Objects", default=False)
++    page: IntProperty(name="Page", min=1, default=1)
++
++    def invoke(self, context, event):
++        objects = context.selected_objects if self.selected_only else context.scene.objects
++        self._rows = scan(objects)
++        return context.window_manager.invoke_props_dialog(self, width=600)
++
++    def draw(self, context):
++        rows = self._rows
++        tr = bpy.app.translations.pgettext_iface
++        if not rows:
++            self.layout.label(text=tr("No connected texture images or procedural inputs"))
++            return
++        pages = (len(rows) + 7) // 8
++        if pages > 1:
++            self.layout.prop(self, "page", text=tr("Page") + " / " + str(pages))
++        page = min(self.page, pages)
++        for kind, material, detail in rows[(page-1)*8:page*8]:
++            box = self.layout.box()
++            box.label(text=material + " · " + tr(_ROW_TEXT[kind]), icon="IMAGE_DATA" if kind=="image" else "INFO")
++            box.label(text=detail)
++
++    def execute(self, context):
++        return {"FINISHED"}
++
++
+ class ExportArtForge(Operator, ExportHelper):
+     bl_idname = "export_scene.artforge"
+     bl_label = "Export to 3D Artwork"
+@@ -146,6 +186,8 @@
+     def draw(self, context):
+         column = self.layout.column()
+         column.prop(self, "selected_only")
++        check = column.operator(CheckArtForgeMaterials.bl_idname, icon="VIEWZOOM")
++        check.selected_only = self.selected_only
+         column.prop(self, "animations")
+         column.prop(self, "bake_keyed_modifiers")
+         column.prop(self, "open_after")
+@@ -170,6 +212,11 @@
+         if "gltf" not in dir(bpy.ops.export_scene):
+             self.report({"ERROR"}, tr("Enable the glTF 2.0 add-on in Blender Preferences"))
+             return {"CANCELLED"}
++
++        rows = scan(selected if selected is not None else scene.objects)
++        for kind, material, detail in rows:
++            if kind != "image":
++                self.report({"WARNING"}, material + " · " + tr(_ROW_TEXT[kind]) + " · " + detail)
+ 
+         destination = Path(bpy.path.ensure_ext(bpy.path.abspath(self.filepath), self.filename_ext)).absolute()
+         try:
+@@ -220,6 +267,15 @@
+ 
+ 
+ _RU = {
++    ("Operator", "Check Materials"): "Проверить материалы",
++    ("*", "Inspect images and procedural inputs before exporting the GLB"): "Проверить изображения и процедурные текстуры перед экспортом в GLB",
++    ("*", "Image to export"): "Изображение для экспорта",
++    ("*", "File missing. Locate or pack the image"): "Файл не найден. Укажите путь или упакуйте изображение",
++    ("*", "Choose an image for this node"): "Выберите изображение для этого узла",
++    ("*", "Bake this input to an image"): "Запеките этот вход в изображение",
++    ("*", "Check the node result in glTF"): "Проверьте результат узла в glTF",
++    ("*", "No connected texture images or procedural inputs"): "Подключённых текстур и процедурных узлов нет",
++    ("*", "Page"): "Страница",
+     ("Operator", "Export to 3D Artwork"): "Экспорт в 3D Artwork",
+     ("*", "Export the active scene as a self-contained GLB for 3D Artwork"): "Экспортировать активную сцену в GLB для 3D Artwork",
+     ("*", "3D Artwork executable"): "Программа 3D Artwork",
+@@ -241,6 +297,7 @@
+ def register():
+     bpy.app.translations.register(__package__, {"ru_RU": _RU})
+     bpy.utils.register_class(ArtForgePreferences)
++    bpy.utils.register_class(CheckArtForgeMaterials)
+     bpy.utils.register_class(ExportArtForge)
+     bpy.types.TOPBAR_MT_file_export.append(menu_export)
+ 
+@@ -248,5 +305,6 @@
+ def unregister():
+     bpy.types.TOPBAR_MT_file_export.remove(menu_export)
+     bpy.utils.unregister_class(ExportArtForge)
++    bpy.utils.unregister_class(CheckArtForgeMaterials)
+     bpy.utils.unregister_class(ArtForgePreferences)
+     bpy.app.translations.unregister(__package__)
+diff --git a/addons/blender/artforge_export/blender_manifest.toml b/addons/blender/artforge_export/blender_manifest.toml
+--- a/addons/blender/artforge_export/blender_manifest.toml
++++ b/addons/blender/artforge_export/blender_manifest.toml
+@@ -1,6 +1,6 @@
+ schema_version = "1.0.0"
+ id = "artforge_export"
+-version = "1.0.2"
++version = "1.1.0"
+ name = "3D Artwork Export"
+ tagline = "Export a scene or selection as GLB for 3D Artwork"
+ maintainer = "ArtForge contributors"
+diff --git a/addons/blender/artforge_export/material_check.py b/addons/blender/artforge_export/material_check.py
+new file mode 100644
+--- /dev/null
++++ b/addons/blender/artforge_export/material_check.py
+@@ -0,0 +1,106 @@
++"""Inspect image dependencies of the active material output without evaluating geometry."""
++from pathlib import Path
++import bpy
++
++# Only Principled inputs with an image channel in glTF are considered by this check.
++_CHANNELS = {"Base Color", "Alpha", "Metallic", "Roughness", "Normal",
++             "Emission Color", "Emission", "Emission Strength", "Occlusion"}
++_PROCEDURAL = {"TEX_NOISE", "TEX_VORONOI", "TEX_MUSGRAVE", "TEX_WAVE", "TEX_BRICK",
++               "TEX_CHECKER", "TEX_GRADIENT", "TEX_MAGIC", "TEX_WHITE_NOISE", "TEX_GABOR", "TEX_ENVIRONMENT"}
++
++
++def materials_in(objects):
++    todo = list(objects)
++    seen = set()
++    materials = set()
++    while todo:
++        obj = todo.pop()
++        if obj in seen:
++            continue
++        seen.add(obj)
++        if obj.instance_type == "COLLECTION" and obj.instance_collection:
++            todo.extend(obj.instance_collection.all_objects)
++        materials.update(s.material for s in obj.material_slots if s.material)
++    return sorted(materials, key=lambda material: material.name_full)
++
++
++def matching_socket(sockets, source):
++    return next((socket for socket in sockets if socket.identifier == source.identifier), None)
++
++
++def material_rows(material):
++    if not material.use_nodes or not material.node_tree:
++        return set()
++    tree = material.node_tree
++    output = tree.get_output_node("ALL") or next((node for node in tree.nodes
++                if node.type == "OUTPUT_MATERIAL" and node.is_active_output), None)
++    if not output:
++        return set()
++    pending = []
++    def follow(socket, parents=(), review=False):
++        if socket is not None:
++            pending.extend((link.from_socket, parents, review) for link in socket.links if link.is_valid)
++    follow(output.inputs.get("Surface"))
++    # Blender's glTF exporter also reads the Occlusion socket on its settings group.
++    for node in tree.nodes:
++        if node.type == "GROUP" and node.node_tree and node.node_tree.name in {"glTF Material Output", "glTF Settings"}:
++            follow(node.inputs.get("Occlusion"))
++    results = set()
++    seen = set()
++    while pending:
++        source, parents, review = pending.pop()
++        key = (source.as_pointer(), tuple(n.as_pointer() for n in parents), review)
++        if key in seen:
++            continue
++        seen.add(key)
++        node = source.node
++        kind = node.type
++        def add(category, detail):
++            results.add((category, material.name_full, detail))
++        if kind == "GROUP" and node.node_tree:
++            if node in parents:
++                continue
++            group_output = next((n for n in node.node_tree.nodes if n.type == "GROUP_OUTPUT" and n.is_active_output), None)
++            if group_output:
++                follow(matching_socket(group_output.inputs, source), parents + (node,), review)
++        elif kind == "GROUP_INPUT" and parents:
++            follow(matching_socket(parents[-1].inputs, source), parents[:-1], review)
++        elif kind == "TEX_IMAGE":
++            image = node.image
++            if image is None:
++                add("empty", node.name)
++                continue
++            path = bpy.path.abspath(image.filepath, library=image.library) if image.filepath else ""
++            if image.source in {"TILED", "MOVIE", "SEQUENCE"}:
++                add("bake", image.name_full)
++            elif image.source == "FILE" and not image.packed_file and not image.packed_files and not Path(path).is_file():
++                add("missing", path or image.name_full)
++            else:
++                add("review" if review else "image", image.name_full)
++            follow(node.inputs.get("Vector"), parents, True)
++        elif kind in _PROCEDURAL:
++            add("bake", node.label or node.name)
++            for socket in node.inputs:
++                follow(socket, parents, True)
++        elif kind == "TEX_COORD":
++            if source.name != "UV":
++                add("bake", node.name + " / " + source.name)
++        elif kind in {"UVMAP", "RGB", "VALUE", "NORMAL"}:
++            continue
++        elif kind == "BSDF_PRINCIPLED":
++            for socket in node.inputs:
++                if socket.name in _CHANNELS:
++                    follow(socket, parents, review)
++        else:
++            passthrough = kind in {"REROUTE", "NORMAL_MAP", "SEPARATE_COLOR", "SEPRGB", "MAPPING", "EMISSION"}
++            if not passthrough:
++                add("review", node.label or node.name)
++            for socket in node.inputs:
++                follow(socket, parents, review or not passthrough)
++    return results
++
++
++def scan(objects):
++    rows = [row for material in materials_in(objects) for row in material_rows(material)]
++    order = {"missing": 0, "empty": 1, "bake": 2, "review": 3, "image": 4}
++    return sorted(rows, key=lambda row: (order[row[0]], row[1], row[2]))
 diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
 --- a/crates/app/src/app.rs
 +++ b/crates/app/src/app.rs
@@ -29,6 +285,15 @@ diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
              last_import_report: "Модель ещё не импортирована. Проект → Импорт модели.".into(),
              pending_time: None,
              dirty: false,
+@@ -2077,7 +2079,7 @@
+             if c.load(Ordering::Relaxed) {
+                 return;
+             }
+-            let result = poseforge_io::load_texture(&path);
++            let result = poseforge_io::load_texture_with_cancel(&path, &c);
+             if !c.load(Ordering::Relaxed) {
+                 let message = match result {
+                     Ok(texture) => JobMessage::TextureLoaded(texture, material, slot),
 @@ -2355,11 +2357,13 @@
                  )
              {
@@ -105,6 +370,111 @@ diff --git a/crates/app/src/cli.rs b/crates/app/src/cli.rs
              message!(
                  "PNG записан: {} ({} × {}, {:.6} с)",
                  output.display(),
+diff --git a/crates/app/src/light_controls.rs b/crates/app/src/light_controls.rs
+--- a/crates/app/src/light_controls.rs
++++ b/crates/app/src/light_controls.rs
+@@ -801,7 +801,7 @@
+         let flag = cancel.clone();
+         let window = self.window.clone();
+         std::thread::spawn(move || {
+-            let result = poseforge_io::load_texture(path);
++            let result = poseforge_io::load_texture_with_cancel(path, &flag);
+             if !flag.load(Ordering::Relaxed) {
+                 let _ = tx.send(match result {
+                     Ok(image) => JobMessage::LightImageLoaded(image, index, source),
+diff --git a/crates/app/src/locale/english.rs b/crates/app/src/locale/english.rs
+--- a/crates/app/src/locale/english.rs
++++ b/crates/app/src/locale/english.rs
+@@ -1144,6 +1144,7 @@
+     ("Импорт видео превысил 3 минуты; уменьшите длительность или разрешение", "Video import exceeds 3 minutes; reduce duration or resolution"),
+     ("Импорт завершён.", "Import complete."),
+     ("Импорт отменён", "Import cancelled"),
++    ("Импорт отменён. Можно продолжить работу со сценой или выбрать другой файл.", "Import cancelled. Continue working on the scene or choose another file."),
+     ("Импортируются треугольники, strip и fan; преобразуйте линии и точки в меш", "Triangles, strip and fan are imported; convert lines and points into a mesh"),
+     ("Импульс взрыва", "Explosion impulse"),
+     ("Имя", "Name"),
+@@ -2224,7 +2225,7 @@
+     ("Подготовка сцены… · Esc — отмена", "Preparation of the scene... · Esc to cancel"),
+     ("Подготовка формы жидкости… Esc — отменить.", "Preparation of the form of the liquid... Esc – cancel."),
+     ("Поддерживаются GLB/glTF, FBX, OBJ, .3dart и список костей .txt.", "GLB/glTF, FBX, OBJ, .3dart and .txt bone list are supported."),
+-    ("Поддерживаются PNG, JPEG, TGA, BMP и DDS (BC1/BC2/BC3); преобразуйте эту карту в PNG", "Supports PNG, JPEG, TGA, BMP and DDS (BC1/BC2/BC3); convert this card to PNG"),
++    ("Поддерживаются PNG, JPEG, TGA, BMP и DDS (BC1/BC2/BC3); преобразуйте эту карту в PNG", "Supported formats are PNG, JPEG, TGA, BMP and DDS (BC1/BC2/BC3). Convert this texture to PNG"),
+     ("Поддерживаются встроенные данные и относительные пути glTF; сетевые URI и file: запрещены", "Embedded data and relative glTF paths are supported; network URIs and file are prohibited"),
+     ("Подключить жидкость к таймлайну · ▶ / пробел — запуск и пауза", "Connect the liquid to the timeline · ← / space – start and pause"),
+     ("Поднять слой", "Move layer up"),
+@@ -3932,6 +3933,7 @@
+     ("Оттенок · {0}", "Tint · {0}", 1),
+     ("Оформление костей · {0}", "Bone appearance · {0}", 1),
+     ("Ошибка GPU при рендере кадра: {0}", "GPU error while rendering frame: {0}", 1),
++    ("Не удалось прочитать модель «{0}». Проверьте, что файл загружен полностью, или экспортируйте его из Blender заново.", "Could not read the model “{0}”. Check the download or export it again from Blender.", 0),
+     ("Ошибка glTF: {0}", "glTF error: {0}", 1),
+     ("Ошибка автосохранения: {0}", "Autosave error: {0}", 1),
+     ("Ошибка кэша жидкости: {0}", "Fluid cache error: {0}", 1),
+diff --git a/crates/app/src/material_library.rs b/crates/app/src/material_library.rs
+--- a/crates/app/src/material_library.rs
++++ b/crates/app/src/material_library.rs
+@@ -709,7 +709,7 @@
+         let cancel = Arc::new(AtomicBool::new(false));
+         let c = cancel.clone();
+         std::thread::spawn(move || {
+-            let result = poseforge_io::load_texture(&path);
++            let result = poseforge_io::load_texture_with_cancel(&path, &c);
+             if !c.load(Ordering::Relaxed) {
+                 let _ = tx.send(match result {
+                     Ok(t) => JobMessage::NodeImageLoaded(t, material, node),
+diff --git a/crates/app/src/model_import_tests.rs b/crates/app/src/model_import_tests.rs
+--- a/crates/app/src/model_import_tests.rs
++++ b/crates/app/src/model_import_tests.rs
+@@ -225,7 +225,7 @@
+     app.start_load(path, true);
+     app.action(Action::Cancel);
+     wait_for_import(&mut app);
+-    assert!(app.status.contains("отменена"), "{}", app.status);
++    assert!(app.status.contains("Импорт отменён"), "{}", app.status);
+     assert_eq!(app.editor.project, before);
+     assert_eq!(app.editor.undo_len(), 0);
+ }
+@@ -321,3 +321,40 @@
+         assert!(app.editor.project.nodes.len() > before.nodes.len());
+     }
+ }
++
++#[test]
++#[ignore = "Uses the generated 4K/8K fixtures and isolated trace from the Windows package check"]
++fn cancel_during_png_scanlines_keeps_the_scene_and_history() {
++    let dir = PathBuf::from(std::env::var_os("ARTWORK_STRESS_DIR").expect("Missing stress fixture directory"));
++    let trace = PathBuf::from(std::env::var_os("ARTWORK_IMPORT_TRACE").expect("Missing trace path"));
++    let mut timings = Vec::new();
++    for size in [4096, 8192] {
++        let mut app = import_app();
++        app.dialog = None;
++        let before = app.editor.project.clone();
++        let offset = std::fs::metadata(&trace).map_or(0, |f| f.len() as usize);
++        let source = dir.join(format!("stress-{size}.gltf"));
++        app.start_load(source, true);
++        let start = Instant::now();
++        loop {
++            let bytes = std::fs::read(&trace).unwrap_or_default();
++            if bytes.get(offset..).is_some_and(|tail| String::from_utf8_lossy(tail).lines().any(|line|
++                line.contains("png_scanlines") && line.contains("\"start\""))) { break; }
++            app.poll_jobs();
++            assert!(app.job.is_some() && start.elapsed() < Duration::from_secs(30), "{}", app.status);
++            std::thread::sleep(Duration::from_millis(1));
++        }
++        let pressed = Instant::now();
++        app.action(Action::Cancel);
++        let (_, longest) = wait_for_import(&mut app);
++        let elapsed = pressed.elapsed().as_secs_f64()*1000.;
++        assert!(elapsed < 1500., "Cancellation took {elapsed} ms");
++        assert!(app.status.contains("Импорт отменён"), "{}", app.status);
++        assert_eq!(app.editor.project, before);
++        assert_eq!(app.editor.undo_len(), 0);
++        eprintln!("Windows cancel after first decoded row, {size}px: {elapsed:.2} ms");
++        timings.push(serde_json::json!({"size":size,"cancel_ms":elapsed,
++            "longest_ui_turn_ms":longest.as_secs_f64()*1000.,"message":app.status}));
++    }
++    std::fs::write(dir.join("cancel.json"), serde_json::to_vec_pretty(&timings).unwrap()).unwrap();
++}
 diff --git a/crates/core/src/authoring.rs b/crates/core/src/authoring.rs
 --- a/crates/core/src/authoring.rs
 +++ b/crates/core/src/authoring.rs
@@ -214,15 +584,36 @@ diff --git a/crates/core/src/document.rs b/crates/core/src/document.rs
 diff --git a/crates/core/src/edge_bevel.rs b/crates/core/src/edge_bevel.rs
 --- a/crates/core/src/edge_bevel.rs
 +++ b/crates/core/src/edge_bevel.rs
-@@ -393,6 +393,7 @@
+@@ -343,6 +343,9 @@
+             let determinant = va.length_squared() * vb.length_squared() - va.dot(vb).powi(2);
+             let uv_a = mesh.vertices[previous].uv;
+             let uv_b = mesh.vertices[following].uv;
++            let original_extra = vertex.extra_uvs;
++            let extra_a = mesh.vertices[previous].extra_uvs;
++            let extra_b = mesh.vertices[following].extra_uvs;
+             let original_uv = vertex.uv;
+             let original_color = vertex.color;
+             let color_a = mesh.vertices[previous].color;
+@@ -393,6 +396,10 @@
                      } else {
                          (d.dot(va) / va.length_squared().max(1e-12), 0.)
                      };
-+                vertex.extra_uvs = av.extra_uvs.lerp(bv.extra_uvs, t);
++                    vertex.extra_uvs = Default::default();
++                    vertex.extra_uvs.add_weighted(original_extra, 1. - a - b);
++                    vertex.extra_uvs.add_weighted(extra_a, a);
++                    vertex.extra_uvs.add_weighted(extra_b, b);
                      for axis in 0..2 {
                          vertex.uv[axis] = original_uv[axis]
                              + a * (uv_a[axis] - original_uv[axis])
-@@ -656,7 +657,7 @@
+@@ -512,6 +519,7 @@
+                     / (u * u + 2. * weight * t * u + t * t);
+                 let p = pa.lerp(pb, t).lerp(arc, profile);
+                 let mut vertex = av;
++                vertex.extra_uvs = av.extra_uvs.lerp(bv.extra_uvs, t);
+                 for axis in 0..2 {
+                     vertex.uv[axis] = av.uv[axis] * (1. - t) + bv.uv[axis] * t;
+                 }
+@@ -656,7 +664,7 @@
                      for i in 1..cap.len()-1 {
                          let point=mesh.vertices[cap[(k+1+i)%cap.len()]].position;
                          let t=i as f32/(cap.len()-1) as f32;
@@ -479,6 +870,16 @@ diff --git a/crates/core/src/vertex_bevel.rs b/crates/core/src/vertex_bevel.rs
      center.uv = std::array::from_fn(|k| anchors.iter().map(|v| v.uv[k]).sum::<f32>() / sides as f32);
      center.color = std::array::from_fn(|k| anchors.iter().map(|v| v.color[k]).sum::<f32>() / sides as f32);
      let mut ring = boundary.clone();
+diff --git a/crates/io/Cargo.toml b/crates/io/Cargo.toml
+--- a/crates/io/Cargo.toml
++++ b/crates/io/Cargo.toml
+@@ -15,5 +15,6 @@
+ urlencoding = "2"
+ 
+ tempfile = "3"
++png = "=0.17.16"
+ polysmelt = { version = "=0.23.0", default-features = false, features = ["fbx", "gltf"] }
+ ufbx = "=0.11.5"
 diff --git a/crates/io/src/glb/materials.rs b/crates/io/src/glb/materials.rs
 --- a/crates/io/src/glb/materials.rs
 +++ b/crates/io/src/glb/materials.rs
@@ -538,7 +939,7 @@ diff --git a/crates/io/src/glb.rs b/crates/io/src/glb.rs
 diff --git a/crates/io/src/import.rs b/crates/io/src/import.rs
 --- a/crates/io/src/import.rs
 +++ b/crates/io/src/import.rs
-@@ -99,7 +99,14 @@
+@@ -99,7 +99,16 @@
          );
      }
      progress(0.02, "Чтение glTF");
@@ -546,7 +947,9 @@ diff --git a/crates/io/src/import.rs b/crates/io/src/import.rs
 +    let name = path.file_name().unwrap_or_default().to_string_lossy();
 +    let read = poseforge_core::ImportTrace::begin("read_model", &name);
 +    let parsed = gltf::Gltf::open(path).map_err(|error| {
-+        if let gltf::Error::Io(io) = error { return IoError::File(io); }
++        if let gltf::Error::Io(io) = error {
++            if io.kind() != std::io::ErrorKind::UnexpectedEof && io.kind() != std::io::ErrorKind::InvalidData { return IoError::File(io); }
++        }
 +        IoError::Invalid(format!("Не удалось прочитать модель «{name}». Проверьте, что файл загружен полностью, или экспортируйте его из Blender заново."))
 +    })?;
 +    drop(read);
@@ -554,7 +957,7 @@ diff --git a/crates/io/src/import.rs b/crates/io/src/import.rs
  }
  
  pub(crate) fn import_gltf_document(
-@@ -161,6 +168,7 @@
+@@ -161,6 +170,7 @@
              );
          }
      }
@@ -562,7 +965,7 @@ diff --git a/crates/io/src/import.rs b/crates/io/src/import.rs
      let mut buffers = Vec::with_capacity(doc.buffers().len());
      let mut blob = file.blob;
      let mut loaded_bytes = 0u64;
-@@ -188,6 +196,7 @@
+@@ -188,6 +198,7 @@
              "Загрузка буферов glTF",
          );
      }
@@ -570,7 +973,7 @@ diff --git a/crates/io/src/import.rs b/crates/io/src/import.rs
      check()?;
      for view in doc.views() {
          let end = view
-@@ -296,6 +305,7 @@
+@@ -296,16 +307,18 @@
              .name()
              .map(str::to_owned)
              .unwrap_or_else(|| format!("Текстура {}", image.index() + 1));
@@ -578,7 +981,19 @@ diff --git a/crates/io/src/import.rs b/crates/io/src/import.rs
          let mut texture = match decode_gltf_image(
              image.source(),
              base,
-@@ -318,6 +328,7 @@
+             &buffers,
+             &name,
+             MAX_TEXTURE_BYTES,
++            cancelled,
+             &mut report,
+         ) {
+             Ok(data) => data,
+-            Err(error @ IoError::Limit(_)) => return Err(error),
++            Err(error @ (IoError::Limit(_) | IoError::Cancelled)) => return Err(error),
+             Err(error) => {
+                 let reference = match image.source() {
+                     gltf::image::Source::Uri { uri, .. } => uri.to_owned(),
+@@ -318,6 +331,7 @@
                  continue;
              }
          };
@@ -586,7 +1001,7 @@ diff --git a/crates/io/src/import.rs b/crates/io/src/import.rs
          texture.id = alloc();
          texture.name = name;
          image_ids.insert(image.index(), texture.id);
-@@ -329,7 +340,8 @@
+@@ -329,7 +343,8 @@
          )?);
      }
      let mut material_ids = BTreeMap::new();
@@ -596,7 +1011,7 @@ diff --git a/crates/io/src/import.rs b/crates/io/src/import.rs
      for mat in doc.materials() {
          let id = alloc();
          material_ids.insert(mat.index(), id);
-@@ -380,35 +392,26 @@
+@@ -380,35 +395,26 @@
              ao_info.map(|info| info.texture()),
              emission_info.map(|info| info.texture()),
          ];
@@ -642,7 +1057,7 @@ diff --git a/crates/io/src/import.rs b/crates/io/src/import.rs
          project.materials.push(Material {
              id,
              name: mat.name().unwrap_or("Материал").into(),
-@@ -426,6 +429,7 @@
+@@ -426,6 +432,7 @@
              normal_texture,
              occlusion_texture,
              emissive_texture,
@@ -650,7 +1065,7 @@ diff --git a/crates/io/src/import.rs b/crates/io/src/import.rs
              texture_uvs: mappings.map(|(_, mapping)| mapping),
              texture_samplers,
              normal_scale: mat.normal_texture().map(|t| t.scale()).unwrap_or(1.),
-@@ -500,25 +504,53 @@
+@@ -500,25 +507,53 @@
                      v.normal = n;
                  }
              }
@@ -722,7 +1137,7 @@ diff --git a/crates/io/src/import.rs b/crates/io/src/import.rs
              }
              if let Some(colors) = reader.read_colors(0) {
                  let colors = colors.into_rgba_f32();
-@@ -595,7 +627,7 @@
+@@ -595,7 +630,7 @@
                  ),
                  vertices: vertices.into(),
                  indices: indices.into(),
@@ -731,6 +1146,264 @@ diff --git a/crates/io/src/import.rs b/crates/io/src/import.rs
                  topology: None,
                  morph_targets,
              });
+@@ -1084,16 +1119,17 @@
+     buffers: &[gltf::buffer::Data],
+     name: &str,
+     budget: usize,
++    cancel: &AtomicBool,
+     report: &mut ImportReport,
+ ) -> Result<Texture> {
+-    use crate::texture::{decode_texture, read_image, MAX_IMAGE_FILE};
++    use crate::texture::{decode_texture_until, read_image_until, MAX_IMAGE_FILE};
+     match source {
+         gltf::image::Source::View { view, .. } => {
+             let data = &buffers[view.buffer().index()].0;
+-            decode_texture(
++            decode_texture_until(
+                 &data[view.offset()..view.offset() + view.length()],
+                 name,
+-                budget as u64,
++                budget as u64, cancel,
+             )
+         }
+         gltf::image::Source::Uri { uri, .. } if uri.starts_with("data:") => {
+@@ -1106,7 +1142,7 @@
+             }
+             let bytes =
+                 gltf::buffer::Data::from_source(gltf::buffer::Source::Uri(uri), Some(base))?;
+-            decode_texture(&bytes.0, name, budget as u64)
++            decode_texture_until(&bytes.0, name, budget as u64, cancel)
+         }
+         gltf::image::Source::Uri { uri, .. } => {
+             let resource =
+@@ -1117,10 +1153,10 @@
+                     resource.path.display()
+                 ));
+             }
+-            decode_texture(
+-                &read_image(&resource.path)?,
++            decode_texture_until(
++                &read_image_until(&resource.path, cancel)?,
+                 &resource.path.to_string_lossy(),
+-                budget as u64,
++                budget as u64, cancel,
+             )
+         }
+     }
+diff --git a/crates/io/src/lib.rs b/crates/io/src/lib.rs
+--- a/crates/io/src/lib.rs
++++ b/crates/io/src/lib.rs
+@@ -13,13 +13,14 @@
+ mod rig_manifest;
+ mod skin_weights;
+ mod texture;
++mod png_rows;
+ 
+ pub use import::{import_gltf, import_gltf_with_progress, imported_scene_bounds, ImportReport, ImportResult};
+ pub use obj::{import_obj, import_obj_with_progress};
+ pub use fbx::export_fbx_at;
+ pub use project::{is_project_path, load_project, load_project_bytes, merge_project, save_project};
+ pub use rig_manifest::{parse_rig_manifest, RigBone, RigManifest, RigMatchReport};
+-pub use texture::{load_texture, load_texture_bytes, TextureReduction};
++pub use texture::{load_texture, load_texture_with_cancel, load_texture_bytes, TextureReduction};
+ 
+ #[derive(Debug, thiserror::Error)]
+ pub enum IoError {
+diff --git a/crates/io/src/png_rows.rs b/crates/io/src/png_rows.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/io/src/png_rows.rs
+@@ -0,0 +1,31 @@
++//! Decode common Blender PNGs one scanline at a time so cancellation also works inside one image.
++use crate::{IoError, Result};
++use std::{io::Cursor, sync::atomic::{AtomicBool, Ordering}};
++pub(super) fn rgba(bytes: &[u8], width: u32, height: u32, name: &str, cancel: &AtomicBool) -> Result<Option<Vec<u8>>> {
++    use png::{BitDepth, ColorType};
++    let mut decoder = png::Decoder::new(Cursor::new(bytes));
++    decoder.set_transformations(png::Transformations::EXPAND);
++    let invalid = |_| IoError::Invalid("Не удалось прочитать PNG. Сохраните изображение заново в формате PNG.".into());
++    let mut reader = decoder.read_info().map_err(invalid)?;
++    if reader.info().interlaced || reader.info().bit_depth == BitDepth::Sixteen { return Ok(None); }
++    let (color, depth) = reader.output_color_type();
++    if depth != BitDepth::Eight || color == ColorType::Indexed { return Ok(None); }
++    let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
++    let mut scanlines = None;
++    for y in 0..height {
++        if cancel.load(Ordering::Relaxed) { return Err(IoError::Cancelled); }
++        let row = reader.next_row().map_err(invalid)?.ok_or_else(|| IoError::Invalid("Данные PNG обрываются до последней строки. Сохраните изображение заново.".into()))?;
++        if y == 0 { scanlines = poseforge_core::ImportTrace::begin("png_scanlines", name); }
++        match color {
++            ColorType::Rgba => pixels.extend_from_slice(row.data()),
++            ColorType::Rgb => { for p in row.data().chunks_exact(3) { pixels.extend_from_slice(&[p[0],p[1],p[2],255]); } }
++            ColorType::GrayscaleAlpha => { for p in row.data().chunks_exact(2) { pixels.extend_from_slice(&[p[0],p[0],p[0],p[1]]); } }
++            ColorType::Grayscale => { for &v in row.data() { pixels.extend_from_slice(&[v,v,v,255]); } }
++            ColorType::Indexed => unreachable!(),
++        }
++    }
++    reader.finish().map_err(invalid)?;
++    drop(scanlines);
++    if cancel.load(Ordering::Relaxed) { return Err(IoError::Cancelled); }
++    Ok(Some(pixels))
++}
+diff --git a/crates/io/src/texture.rs b/crates/io/src/texture.rs
+--- a/crates/io/src/texture.rs
++++ b/crates/io/src/texture.rs
+@@ -3,7 +3,7 @@
+ use serde::{Deserialize, Serialize};
+ use std::{
+     fs,
+-    io::{Cursor, Read},
++    io::{self, BufReader, Cursor, Read, Seek, SeekFrom},
+     path::Path,
+     sync::atomic::{AtomicBool, Ordering},
+ };
+@@ -23,12 +23,11 @@
+ /// Decode a local image as an unattached asset. The caller assigns an asset ID
+ /// only after the worker has completed and the document is ready to commit.
+ pub fn load_texture(path: impl AsRef<Path>) -> Result<Texture> {
++    load_texture_with_cancel(path, &AtomicBool::new(false))
++}
++pub fn load_texture_with_cancel(path: impl AsRef<Path>, cancel: &AtomicBool) -> Result<Texture> {
+     let path = path.as_ref();
+-    decode_texture(
+-        &read_image(path)?,
+-        &path.file_name().unwrap_or_default().to_string_lossy(),
+-        MAX_DECODED,
+-    )
++    decode_texture_until(&read_image_until(path, cancel)?, &path.file_name().unwrap_or_default().to_string_lossy(), MAX_DECODED, cancel)
+ }
+ /// Decode a bundled image using the same limits as imported textures.
+ pub fn load_texture_bytes(bytes: &[u8], name: &str) -> Result<Texture> {
+@@ -36,12 +35,21 @@
+ }
+ 
+ pub(crate) fn read_image(path: &Path) -> Result<Vec<u8>> {
+-    let file = fs::File::open(path)?;
++    read_image_until(path, &AtomicBool::new(false))
++}
++pub(crate) fn read_image_until(path: &Path, cancel: &AtomicBool) -> Result<Vec<u8>> {
++    let mut file = fs::File::open(path)?;
+     if file.metadata()?.len() > MAX_IMAGE_FILE {
+         return Err(IoError::Limit("Изображение превышает 64 МиБ".into()));
+     }
+     let mut bytes = Vec::new();
+-    file.take(MAX_IMAGE_FILE + 1).read_to_end(&mut bytes)?;
++    let mut chunk = [0; 32 * 1024];
++    while bytes.len() as u64 <= MAX_IMAGE_FILE {
++        if cancel.load(Ordering::Relaxed) { return Err(IoError::Cancelled); }
++        let read = file.read(&mut chunk)?;
++        if read == 0 { break; }
++        bytes.extend_from_slice(&chunk[..read]);
++    }
+     if bytes.len() as u64 > MAX_IMAGE_FILE {
+         return Err(IoError::Limit("Изображение превышает 64 МиБ".into()));
+     }
+@@ -50,9 +58,23 @@
+ 
+ /// Check headers and the remaining document budget before allocating pixels.
+ pub(crate) fn decode_texture(bytes: &[u8], name: &str, budget: u64) -> Result<Texture> {
+-    if bytes.len() as u64 > MAX_IMAGE_FILE {
+-        return Err(IoError::Limit("Изображение превышает 64 МиБ".into()));
+-    }
++    decode_texture_until(bytes, name, budget, &AtomicBool::new(false))
++}
++
++struct DecodeSource<'a> { input: Cursor<&'a [u8]>, cancel: &'a AtomicBool }
++impl Read for DecodeSource<'_> {
++    fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
++        if self.cancel.load(Ordering::Relaxed) { return Err(io::Error::other("Импорт отменён")); }
++        let n = data.len().min(32768);
++        self.input.read(&mut data[..n])
++    }
++}
++impl Seek for DecodeSource<'_> {
++    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> { self.input.seek(to) }
++}
++pub(crate) fn decode_texture_until(bytes: &[u8], name: &str, budget: u64, cancel: &AtomicBool) -> Result<Texture> {
++    if cancel.load(Ordering::Relaxed) { return Err(IoError::Cancelled); }
++    if bytes.len() as u64 > MAX_IMAGE_FILE { return Err(IoError::Limit("Изображение превышает 64 МиБ".into())); }
+     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+     // TGA has no reliable magic number. Use its filename only when content
+     // sniffing could not identify another format (e.g. a PNG renamed to .tga).
+@@ -95,10 +117,17 @@
+             "Суммарные декодированные текстуры превышают 256 МиБ".into(),
+         ));
+     }
+-    let mut reader = image::ImageReader::new(Cursor::new(bytes));
++    if format == Some(image::ImageFormat::Png) {
++        if let Some(pixels) = crate::png_rows::rgba(bytes, width, height, name, cancel)? {
++            return Ok(Texture { id: 0, name: name.into(), width, height, rgba8: pixels.into() });
++        }
++    }
++    let mut reader = image::ImageReader::new(BufReader::new(DecodeSource { input: Cursor::new(bytes), cancel }));
+     reader.set_format(format.unwrap());
+     reader.limits(limits);
+-    let decoded = reader.decode().map_err(image_error)?;
++    let result = reader.decode();
++    if cancel.load(Ordering::Relaxed) { return Err(IoError::Cancelled); }
++    let decoded = result.map_err(image_error)?;
+     let (width, height) = (decoded.width(), decoded.height());
+     if width == 0 || height == 0 || width as u64 * height as u64 * 4 > MAX_DECODED {
+         return Err(IoError::Invalid(
+diff --git a/crates/io/tests/material_import.rs b/crates/io/tests/material_import.rs
+--- a/crates/io/tests/material_import.rs
++++ b/crates/io/tests/material_import.rs
+@@ -30,10 +30,12 @@
+         let albedo = material.base_color_texture.unwrap();
+         let image = result.project.textures.iter().find(|t| t.id == albedo).unwrap();
+         assert_eq!((image.name.as_str(), image.width, image.height), ("Colour patches", 4, 4));
+-        assert_eq!(material.normal_texture.is_none(), mixed);
+-        assert_eq!(result.report.warnings.iter().any(|w| w.contains("TEXCOORD_0")), mixed);
++        assert!(material.normal_texture.is_some());
++        assert_eq!((material.texture_sets[0], material.texture_sets[2]), (1, if mixed {0} else {1}));
++        assert!(!result.report.warnings.iter().any(|w| w.contains("пропущена")));
+         let vertices = &result.project.meshes[0].vertices;
+-        assert!(vertices.iter().any(|v| v.uv != vertices[0].uv));
++        assert!(vertices.iter().any(|v| v.tex_coord(1) != vertices[0].tex_coord(1)));
++        assert!(vertices.iter().all(|v| v.tex_coord(0) == vertices[0].tex_coord(0)));
+     }
+ }
+ 
+@@ -140,7 +142,8 @@
+     let mut value = textured_fixture(dir.path());
+     value["materials"][0]["normalTexture"] = serde_json::json!({"index":0,"texCoord":1});
+     let result = import_gltf(write_gltf(dir.path(), &value)).unwrap();
+-    assert!(result.project.materials[0].normal_texture.is_none());
++    let drawn = result.project.material(result.project.meshes[0].material.unwrap()).unwrap();
++    assert!(drawn.normal_texture.is_none());
+     assert!(result
+         .report
+         .warnings
+@@ -325,7 +328,7 @@
+         imported.project.meshes[0]
+             .vertices
+             .iter()
+-            .map(|v| v.uv)
++            .map(|v| v.tex_coord(1))
+             .collect::<Vec<_>>(),
+         uv
+     );
+@@ -443,3 +446,20 @@
+             .any(|warning| warning.contains(extension)));
+     }
+ }
++
++#[test]
++fn separate_uvs_survive_project_save_and_glb_reimport() {
++    let dir = tempfile::tempdir().unwrap();
++    let original = import_gltf(fixture("blender-two-uv.glb")).unwrap().project;
++    let project_path = dir.path().join("UV.3dart");
++    poseforge_io::save_project(&original, &project_path).unwrap();
++    let saved = poseforge_io::load_project(&project_path).unwrap();
++    assert_eq!(saved.materials[0].texture_sets, original.materials[0].texture_sets);
++    let path = dir.path().join("UV.glb");
++    poseforge_io::export_glb(&saved, &path, &std::sync::atomic::AtomicBool::new(false)).unwrap();
++    let roundtrip = import_gltf(path).unwrap().project;
++    for (got, expected) in roundtrip.meshes[0].vertices.iter().zip(original.meshes[0].vertices.iter()) {
++        for set in 0..=1 { assert_eq!(got.tex_coord(set), expected.tex_coord(set)); }
++    }
++    assert_eq!(roundtrip.materials[0].texture_sets, original.materials[0].texture_sets);
++}
 diff --git a/crates/render/src/lib.rs b/crates/render/src/lib.rs
 --- a/crates/render/src/lib.rs
 +++ b/crates/render/src/lib.rs
@@ -1081,3 +1754,102 @@ diff --git a/crates/render/src/world.wgsl b/crates/render/src/world.wgsl
      let emission_map=ray_sample(emission_uv,i32(m.emission_sampling.w),m.emission_sampling);
      var surface = graph_evaluate(m.graph,uv,sampled,m.base*sampled*color,m.properties,
          vec4(m.emission.rgb*emission_map.rgb,m.emission.w),vec4(m.emission.w,0.,0.1,m.properties.w));
+diff --git a/docs/BLENDER_EXPORT.md b/docs/BLENDER_EXPORT.md
+--- a/docs/BLENDER_EXPORT.md
++++ b/docs/BLENDER_EXPORT.md
+@@ -21,9 +21,11 @@
+ 
+ Стандартные материалы Principled BSDF с изображениями переносятся в пределах glTF. Для процедурных текстур заранее запеките нужные карты в изображения. WebP-текстуры аддон встраивает в GLB в формате PNG. Запечённые движения переносятся в виде ключей. Исходные ограничения и драйверы остаются в Blender.
+ 
+-Редактор читает основной цвет с альфа-каналом, металличность и шероховатость, нормали, затенение AO и свечение. Для переноса всех этих карт назначьте им одну UV-развёртку. Если карты используют разные развёртки, редактор выбирает развёртку доступной карты основного цвета. При её отсутствии выбор определяет первая доступная карта в порядке металличности и шероховатости, нормалей, AO, свечения. Отчёт импорта указывает, какие карты пришлось пропустить.
++Редактор сохраняет до восьми UV-развёрток на меш. Для основного цвета, металличности и шероховатости, нормалей, AO и свечения он читает развёртку своего канала. Привязки сохраняются в проекте и при повторном экспорте GLB. Если в геометрии нет назначенной развёртки, посмотрите предупреждение в отчёте импорта.
+ 
+-В Windows команда `3DArtWork.exe --import-report model.glb` показывает результат без открытия окна. В списке `images` указаны имена и размеры загруженных изображений. В списке `material_maps` для каждого материала указаны идентификаторы изображений, назначенных на его каналы. Значение `null` означает, что для канала используется значение материала.
++В окне экспорта Blender нажмите **Проверить материалы**. Проверка показывает изображения, потерянные файлы и входы, которые нужно запечь. Она учитывает переключатель выбранных объектов. Для сложной цепочки узлов проверьте результат в GLB.
++
++В Windows команда `3DArtWork.exe --import-report model.glb` показывает результат без открытия окна. В списке `images` указаны имена и размеры загруженных изображений. В списке `material_maps` для каждого материала указаны идентификаторы изображений, назначенных на его каналы. Объект `tex_coords` содержит номер развёртки каждого канала. Значение `null` означает, что для канала используется значение материала.
+ 
+ В Windows распакуйте всю переносимую сборку. Оставьте `dxcompiler.dll` и `dxil.dll` рядом с `3DArtWork.exe`. Редактор сам находит эти библиотеки при запуске из Blender и при выводе PNG. Они нужны для проверенного режима DirectX 12 на программном драйвере Microsoft Basic Render Driver.
+ 
+@@ -35,4 +37,4 @@
+ blender --command extension build --source-dir addons/blender/artforge_export --output-dir .
+ ```
+ 
+-Blender создаст файл `artforge_export-1.0.2.zip`. Скрипт сборки Windows также кладёт установочный архив `3D-Artwork-Blender.zip` рядом с `3DArtWork.exe`.
++Blender создаст файл `artforge_export-1.1.0.zip`. Скрипт сборки Windows также кладёт установочный архив `3D-Artwork-Blender.zip` рядом с `3DArtWork.exe`.
+diff --git a/scripts/build-release.ps1 b/scripts/build-release.ps1
+--- a/scripts/build-release.ps1
++++ b/scripts/build-release.ps1
+@@ -89,9 +89,9 @@
+     }
+     if ($Checks.Count -eq 0) { $Checks.Add("No optional tests requested.") }
+     $AddonSource = Join-Path $ProjectRoot "addons/blender/artforge_export"
+-    $AddonFiles = @((Join-Path $AddonSource "blender_manifest.toml"), (Join-Path $AddonSource "__init__.py"))
++    $AddonFiles = @((Join-Path $AddonSource "blender_manifest.toml"), (Join-Path $AddonSource "__init__.py"), (Join-Path $AddonSource "material_check.py"))
+     Compress-Archive -LiteralPath $AddonFiles -DestinationPath (Join-Path $Package "3D-Artwork-Blender.zip") -CompressionLevel Optimal
+-    foreach ($File in @("README.md", "CHANGELOG.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "Cargo.lock", "rust-toolchain.toml")) {
++    foreach ($File in @("TRACE_IMPORT.cmd", "README.md", "CHANGELOG.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "Cargo.lock", "rust-toolchain.toml")) {
+         Copy-Item -LiteralPath (Join-Path $ProjectRoot $File) -Destination (Join-Path $Package $File)
+     }
+     foreach ($Directory in @("docs", "examples", "third-party-licenses")) {
+diff --git a/scripts/test_blender_export.py b/scripts/test_blender_export.py
+--- a/scripts/test_blender_export.py
++++ b/scripts/test_blender_export.py
+@@ -198,6 +198,48 @@
+     assert not artforge_export.complete_glb(path)
+ 
+ 
++def check_material_preflight(directory):
++    from artforge_export.material_check import scan
++    from artforge_export import _RU
++    bpy.ops.mesh.primitive_plane_add()
++    obj = bpy.context.object
++    mat = bpy.data.materials.new("Кора")
++    mat.use_nodes = True
++    obj.data.materials.append(mat)
++    tree = mat.node_tree
++    shader = tree.nodes.get("Principled BSDF")
++    def attach(node, output, target):
++        tree.links.new(node.outputs[output], shader.inputs[target])
++    image = bpy.data.images.new("Цвет коры", 4, 4)
++    image.filepath_raw = str(directory / "цвет коры.png")
++    image.file_format = "PNG"
++    image.save()
++    base = tree.nodes.new("ShaderNodeTexImage")
++    base.image = bpy.data.images.load(image.filepath_raw)
++    attach(base, "Color", "Base Color")
++    noise = tree.nodes.new("ShaderNodeTexNoise")
++    noise.label = "Поры"
++    attach(noise, "Fac", "Roughness")
++    unrelated = tree.nodes.new("ShaderNodeTexImage")
++    assert scan([obj]) == [("bake", "Кора", "Поры"), ("image", "Кора", base.image.name_full)]
++    path = directory / "mixed.glb"
++    assert bpy.ops.export_scene.artforge(filepath=str(path), animations=False) == {"FINISHED"}
++    assert read_glb(path)["images"], "The predicted image must be embedded"
++    base.image.pack()
++    Path(image.filepath_raw).unlink()
++    assert any(r[0]=="image" for r in scan([obj])), "Packed data survives a missing source file"
++    loose = tree.nodes.new("ShaderNodeTexImage")
++    missing = bpy.data.images.new("Потерянная карта", 2, 2)
++    missing.source = "FILE"
++    missing.filepath = str(directory / "пропала.png")
++    loose.image = missing
++    attach(loose, "Color", "Metallic")
++    assert any(r[0]=="missing" and r[2].endswith("пропала.png") for r in scan([obj]))
++    assert scan([]) == []
++    assert _RU[("*","Bake this input to an image")].startswith("Запеките")
++    print("Blender preflight verified: packed image, missing file, procedural node and disconnected node")
++
++
+ if __name__ == "__main__":
+     if not bpy.app.background:
+         raise RuntimeError("Run this test in a separate background Blender process")
+@@ -205,7 +247,7 @@
+     sys.dont_write_bytecode = True
+     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "addons" / "blender"))
+     for check in (check_export, check_modifier_geometry, check_current_frame_and_mode, check_webp,
+-                  check_empty_and_truncated, check_editor_name):
++                  check_empty_and_truncated, check_editor_name, check_material_preflight):
+         bpy.ops.wm.read_factory_settings(use_empty=True)
+         # Enable through Blender so the built-in glTF exporter discovers the extension hooks.
+         assert addon_utils.enable("artforge_export", default_set=True) is not None

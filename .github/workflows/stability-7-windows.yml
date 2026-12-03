@@ -112,6 +112,15 @@ jobs:
           Set-Location -LiteralPath $env:ARTWORK_ROOT
           cargo test --release --locked --target x86_64-pc-windows-msvc -p poseforge-io --test material_import --test skin_import -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test the editor Cancel action during 4K and 8K decoding
+        shell: pwsh
+        run: |
+          Set-Location -LiteralPath $env:ARTWORK_ROOT
+          $env:ARTWORK_STRESS_DIR = Join-Path $env:RUNNER_TEMP 'artwork-texture-stress'
+          $env:ARTWORK_IMPORT_TRACE = Join-Path $env:ARTWORK_ROOT 'checks/cancel-timing.jsonl'
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p artforge --bin 3d-artwork cancel_during_png_scanlines_keeps_the_scene_and_history -- --ignored --test-threads=1 --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item (Join-Path $env:ARTWORK_STRESS_DIR 'cancel.json') (Join-Path $env:ARTWORK_ROOT 'checks/cancel.json')
       - name: Upload the standalone executable
         uses: actions/upload-artifact@v4
         with:

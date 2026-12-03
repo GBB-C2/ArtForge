@@ -1,3 +1,80 @@
+diff --git a/TRACE_IMPORT.cmd b/TRACE_IMPORT.cmd
+new file mode 100644
+--- /dev/null
++++ b/TRACE_IMPORT.cmd
+@@ -0,0 +1,7 @@
++@echo off
++setlocal
++set "ARTWORK_IMPORT_TRACE=%TEMP%\3D-Artwork-import-%RANDOM%-%RANDOM%.jsonl"
++echo %ARTWORK_IMPORT_TRACE%
++"%~dp03DArtWork.exe" %*
++echo %ARTWORK_IMPORT_TRACE%
++pause
+diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
+--- a/crates/app/src/app.rs
++++ b/crates/app/src/app.rs
+@@ -738,6 +738,7 @@
+     report_focused: bool,
+     report_copy_feedback: Option<reports::ReportCopyFeedback>,
+     last_import_report: String,
++    import_first_frame: Option<poseforge_core::ImportTrace>,
+     pending_time: Option<f64>,
+     dirty: bool,
+     saved_snapshot: Project,
+@@ -951,6 +952,7 @@
+             report_lines: vec![],
+             report_focused: false,
+             report_copy_feedback: None,
++            import_first_frame: None,
+             last_import_report: "Модель ещё не импортирована. Проект → Импорт модели.".into(),
+             pending_time: None,
+             dirty: false,
+@@ -2355,11 +2357,13 @@
+                 )
+             {
+                 let finished = !matches!(msg, JobMessage::Progress(_));
+-                self.status = match (self.job.as_ref().is_some_and(|j| j.label == IMAGE_EXPORT_JOB), finished) {
++                self.status = if self.job.as_ref().is_some_and(|j| j.label == MODEL_IMPORT_JOB) {
++                    "Импорт отменён. Можно продолжить работу со сценой или выбрать другой файл."
++                } else { match (self.job.as_ref().is_some_and(|j| j.label == IMAGE_EXPORT_JOB), finished) {
+                     (true, false) => "Остановка рендера…",
+                     (true, true) => "Рендер отменён.",
+                     _ => "Операция отменена; сцена сохранена без изменений.",
+-                }.into();
++                }}.into();
+                 if finished {
+                     self.job = None;
+                 }
+@@ -2491,6 +2495,7 @@
+                     match self.editor.commit_prepared("Импорт", i.edit) {
+                         Ok(()) => {
+                             i.picks.install();
++                            self.import_first_frame = poseforge_core::ImportTrace::begin("first_present_after_import", &self.editor.project.title);
+                             self.editor.selected = i.roots.first().copied();
+                             if i.has_skeleton {
+                                 self.preferences.skeleton = true;
+@@ -2643,8 +2648,11 @@
+             }
+         }
+         if disconnected && self.job.is_some() {
+-            let cancelled = self.job.take().unwrap().cancel.load(Ordering::Relaxed);
+-            self.status = if cancelled {
++            let job = self.job.take().unwrap();
++            let cancelled = job.cancel.load(Ordering::Relaxed);
++            self.status = if cancelled && job.label == MODEL_IMPORT_JOB {
++                "Импорт отменён. Можно продолжить работу со сценой или выбрать другой файл."
++            } else if cancelled {
+                 "Операция отменена; сцена сохранена без изменений."
+             } else {
+                 "Фоновая операция завершилась без результата; повторите действие."
+@@ -6009,6 +6017,7 @@
+                 match result {
+                     Ok(true) => {
+                         presented = true;
++                        self.import_first_frame.take();
+                         if let Some(warning)=renderer.surface_modifier_warning() {self.status=warning.to_owned();}
+                     }
+                     Ok(false) => {}
 diff --git a/crates/app/src/cli.rs b/crates/app/src/cli.rs
 --- a/crates/app/src/cli.rs
 +++ b/crates/app/src/cli.rs
@@ -12,6 +89,22 @@ diff --git a/crates/app/src/cli.rs b/crates/app/src/cli.rs
              })).collect();
              println!(
                  "{}",
+@@ -206,6 +208,7 @@
+                         .into(),
+                 );
+             }
++            let first_frame = poseforge_core::ImportTrace::begin("first_offscreen_frame", positional[1]);
+             let project = load_input(positional[1])?;
+             let width = dimension(positional[3])?;
+             let height = dimension(positional[4])?;
+@@ -241,6 +244,7 @@
+                 &mut crate::app::ExportDomains::default(),
+                 &mut poseforge_io::video::VideoFrameCache::default(),
+             )?;
++            drop(first_frame);
+             message!(
+                 "PNG записан: {} ({} × {}, {:.6} с)",
+                 output.display(),
 diff --git a/crates/core/src/authoring.rs b/crates/core/src/authoring.rs
 --- a/crates/core/src/authoring.rs
 +++ b/crates/core/src/authoring.rs
@@ -34,6 +127,17 @@ diff --git a/crates/core/src/component_mesh.rs b/crates/core/src/component_mesh.
          uv: std::array::from_fn(|i| a.uv[i] + (b.uv[i] - a.uv[i]) * t),
          color: std::array::from_fn(|i| (a.color[i] + (b.color[i] - a.color[i]) * t).clamp(0., 1.)),
          ..a
+diff --git a/crates/core/src/demo.rs b/crates/core/src/demo.rs
+--- a/crates/core/src/demo.rs
++++ b/crates/core/src/demo.rs
+@@ -165,6 +165,7 @@
+                 color: [1.; 4],
+                 position: (center + v * h).to_array(),
+                 normal: normal.to_array(),
++                extra_uvs: Default::default(),
+                 uv: [[0., 1.], [0., 0.], [1., 0.], [1., 1.]][i],
+                 joints: [joint.unwrap_or(0), 0, 0, 0],
+                 weights: if joint.is_some() {
 diff --git a/crates/core/src/document.rs b/crates/core/src/document.rs
 --- a/crates/core/src/document.rs
 +++ b/crates/core/src/document.rs
@@ -226,6 +330,51 @@ diff --git a/crates/core/src/fracture.rs b/crates/core/src/fracture.rs
          uv: std::array::from_fn(|i| a.uv[i] + (b.uv[i] - a.uv[i]) * t),
          color: std::array::from_fn(|i| a.color[i] + (b.color[i] - a.color[i]) * t),
          ..Default::default()
+diff --git a/crates/core/src/import_trace.rs b/crates/core/src/import_trace.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/core/src/import_trace.rs
+@@ -0,0 +1,40 @@
++//! Optional shared JSONL trace. Each start is written before entering a potentially slow stage.
++use std::{
++    fs::{File, OpenOptions},
++    io::Write,
++    sync::{atomic::{AtomicU64, Ordering}, Mutex, OnceLock},
++    time::Instant,
++};
++use serde_json::json;
++
++struct Sink { file: Mutex<File>, clock: Instant, next: AtomicU64 }
++fn sink() -> Option<&'static Sink> {
++    static OUTPUT: OnceLock<Option<Sink>> = OnceLock::new();
++    OUTPUT.get_or_init(|| {
++        let path = std::env::var_os("ARTWORK_IMPORT_TRACE")?;
++        match OpenOptions::new().create(true).append(true).open(path) {
++            Ok(file) => Some(Sink { file: Mutex::new(file), clock: Instant::now(), next: AtomicU64::new(1) }),
++            Err(e) => { eprintln!("Не удалось открыть журнал импорта. {e}"); None }
++        }
++    }).as_ref()
++}
++pub struct ImportTrace {
++    stage: &'static str, asset: String, id: u64, start: Instant, sink: &'static Sink,
++}
++impl ImportTrace {
++    pub fn enabled() -> bool { sink().is_some() }
++    pub fn begin(stage: &'static str, asset: &str) -> Option<Self> {
++        let sink = sink()?;
++        let span = Self { stage, asset: asset.into(), id: sink.next.fetch_add(1, Ordering::Relaxed), start: Instant::now(), sink };
++        span.record("start");
++        Some(span)
++    }
++    fn record(&self, event: &'static str) {
++        if let Ok(mut file) = self.sink.file.lock() {
++            let _ = writeln!(file, "{}", json!({"pid":std::process::id(), "id":self.id, "stage":self.stage,
++                "asset":self.asset, "event":event, "time_ms":self.sink.clock.elapsed().as_secs_f64()*1000.,
++                "elapsed_ms":self.start.elapsed().as_secs_f64()*1000.}));
++        }
++    }
++}
++impl Drop for ImportTrace { fn drop(&mut self) { self.record("end"); } }
 diff --git a/crates/core/src/knife_interior.rs b/crates/core/src/knife_interior.rs
 --- a/crates/core/src/knife_interior.rs
 +++ b/crates/core/src/knife_interior.rs
@@ -241,12 +390,14 @@ diff --git a/crates/core/src/knife_interior.rs b/crates/core/src/knife_interior.
 diff --git a/crates/core/src/lib.rs b/crates/core/src/lib.rs
 --- a/crates/core/src/lib.rs
 +++ b/crates/core/src/lib.rs
-@@ -77,6 +77,8 @@
+@@ -77,6 +77,10 @@
  pub use material::*;
  mod texture_sampler;
  pub use texture_sampler::*;
 +mod extra_uvs;
 +pub use extra_uvs::{ExtraUvs, UV_SET_COUNT};
++mod import_trace;
++pub use import_trace::ImportTrace;
  mod texture_uv;
  pub use texture_uv::TextureUvTransform;
  mod npr;
@@ -387,7 +538,55 @@ diff --git a/crates/io/src/glb.rs b/crates/io/src/glb.rs
 diff --git a/crates/io/src/import.rs b/crates/io/src/import.rs
 --- a/crates/io/src/import.rs
 +++ b/crates/io/src/import.rs
-@@ -329,7 +329,8 @@
+@@ -99,7 +99,14 @@
+         );
+     }
+     progress(0.02, "Чтение glTF");
+-    import_gltf_document(path, gltf::Gltf::open(path)?, cancelled, progress)
++    let name = path.file_name().unwrap_or_default().to_string_lossy();
++    let read = poseforge_core::ImportTrace::begin("read_model", &name);
++    let parsed = gltf::Gltf::open(path).map_err(|error| {
++        if let gltf::Error::Io(io) = error { return IoError::File(io); }
++        IoError::Invalid(format!("Не удалось прочитать модель «{name}». Проверьте, что файл загружен полностью, или экспортируйте его из Blender заново."))
++    })?;
++    drop(read);
++    import_gltf_document(path, parsed, cancelled, progress)
+ }
+ 
+ pub(crate) fn import_gltf_document(
+@@ -161,6 +168,7 @@
+             );
+         }
+     }
++    let read_buffers = poseforge_core::ImportTrace::begin("read_buffers", &path.file_name().unwrap_or_default().to_string_lossy());
+     let mut buffers = Vec::with_capacity(doc.buffers().len());
+     let mut blob = file.blob;
+     let mut loaded_bytes = 0u64;
+@@ -188,6 +196,7 @@
+             "Загрузка буферов glTF",
+         );
+     }
++    drop(read_buffers);
+     check()?;
+     for view in doc.views() {
+         let end = view
+@@ -296,6 +305,7 @@
+             .name()
+             .map(str::to_owned)
+             .unwrap_or_else(|| format!("Текстура {}", image.index() + 1));
++        let decode_time = poseforge_core::ImportTrace::begin("decode_image", &name);
+         let mut texture = match decode_gltf_image(
+             image.source(),
+             base,
+@@ -318,6 +328,7 @@
+                 continue;
+             }
+         };
++        drop(decode_time);
+         texture.id = alloc();
+         texture.name = name;
+         image_ids.insert(image.index(), texture.id);
+@@ -329,7 +340,8 @@
          )?);
      }
      let mut material_ids = BTreeMap::new();
@@ -397,7 +596,7 @@ diff --git a/crates/io/src/import.rs b/crates/io/src/import.rs
      for mat in doc.materials() {
          let id = alloc();
          material_ids.insert(mat.index(), id);
-@@ -380,35 +381,26 @@
+@@ -380,35 +392,26 @@
              ao_info.map(|info| info.texture()),
              emission_info.map(|info| info.texture()),
          ];
@@ -443,7 +642,7 @@ diff --git a/crates/io/src/import.rs b/crates/io/src/import.rs
          project.materials.push(Material {
              id,
              name: mat.name().unwrap_or("Материал").into(),
-@@ -426,6 +418,7 @@
+@@ -426,6 +429,7 @@
              normal_texture,
              occlusion_texture,
              emissive_texture,
@@ -451,7 +650,7 @@ diff --git a/crates/io/src/import.rs b/crates/io/src/import.rs
              texture_uvs: mappings.map(|(_, mapping)| mapping),
              texture_samplers,
              normal_scale: mat.normal_texture().map(|t| t.scale()).unwrap_or(1.),
-@@ -500,25 +493,53 @@
+@@ -500,25 +504,53 @@
                      v.normal = n;
                  }
              }
@@ -523,7 +722,7 @@ diff --git a/crates/io/src/import.rs b/crates/io/src/import.rs
              }
              if let Some(colors) = reader.read_colors(0) {
                  let colors = colors.into_rgba_f32();
-@@ -595,7 +616,7 @@
+@@ -595,7 +627,7 @@
                  ),
                  vertices: vertices.into(),
                  indices: indices.into(),
@@ -581,6 +780,68 @@ diff --git a/crates/render/src/lib.rs b/crates/render/src/lib.rs
                  ambient_occlusion: [
                      settings.ambient_occlusion,
                      settings.ambient_occlusion_radius,
+diff --git a/crates/render/src/material_texture.rs b/crates/render/src/material_texture.rs
+--- a/crates/render/src/material_texture.rs
++++ b/crates/render/src/material_texture.rs
+@@ -33,6 +33,7 @@
+         source: &Texture,
+         semantic: MipSemantic,
+     ) -> Self {
++        let span = poseforge_core::ImportTrace::begin("gpu_upload", &source.name);
+         let (texture, view) = create(
+             device,
+             queue,
+@@ -41,6 +42,10 @@
+             &source.rgba8,
+             semantic,
+         );
++        if let Some(span) = span {
++            queue.submit([]);
++            queue.on_submitted_work_done(move || drop(span));
++        }
+         Self {
+             texture,
+             view,
+@@ -150,6 +155,7 @@
+     levels: u32,
+     semantic: MipSemantic,
+     rows: Vec<Rows>,
++    trace_name: Option<String>,
+ }
+ impl Upload {
+     pub fn prepare(
+@@ -159,6 +165,7 @@
+         cancel: &AtomicBool,
+     ) -> Option<Self> {
+         let stop = || cancel.load(Ordering::Relaxed);
++        let _prepare = poseforge_core::ImportTrace::begin("prepare_gpu_texture", &texture.name);
+         let chain = mipmap::generate_until(
+             texture.width,
+             texture.height,
+@@ -218,6 +225,7 @@
+             levels,
+             semantic,
+             rows,
++            trace_name: poseforge_core::ImportTrace::enabled().then(|| texture.name.clone()),
+         })
+     }
+     pub fn matches(&self, source: &Texture) -> bool {
+@@ -229,6 +237,7 @@
+         queue: &wgpu::Queue,
+         resident: Option<&mut CachedTexture>,
+     ) -> Option<CachedTexture> {
++        let span = self.trace_name.as_deref().and_then(|name| poseforge_core::ImportTrace::begin("gpu_upload", name));
+         let mut replacement = None;
+         let target = match resident {
+             Some(cached) if self.stamp.same_extent(cached.stamp) => cached,
+@@ -279,6 +288,7 @@
+             );
+         }
+         queue.submit(Some(encoder.finish()));
++        if let Some(span) = span { queue.on_submitted_work_done(move || drop(span)); }
+         target.stamp = self.stamp;
+         replacement
+     }
 diff --git a/crates/render/src/scene.wgsl b/crates/render/src/scene.wgsl
 --- a/crates/render/src/scene.wgsl
 +++ b/crates/render/src/scene.wgsl
@@ -800,22 +1061,22 @@ diff --git a/crates/render/src/world.wgsl b/crates/render/src/world.wgsl
 +    let record=ray_nodes[first+set-1u];
 +    return vec2(dot(record.low.xyz,weights),dot(record.high.xyz,weights));
 +}
-+fn ray_shared_uv(coord:vec2<f32>,m:RayMaterial)->vec2<f32>{
-+    let uv=coord*m.uv.xy;
-+    return vec2(uv.x*m.rotation.x-uv.y*m.rotation.y,uv.x*m.rotation.y+uv.y*m.rotation.x)+m.uv.zw;
++fn ray_shared_uv(coord:vec2<f32>,transform:vec4<f32>,rotation:vec2<f32>)->vec2<f32>{
++    let uv=coord*transform.xy;
++    return vec2(uv.x*rotation.x-uv.y*rotation.y,uv.x*rotation.y+uv.y*rotation.x)+transform.zw;
 +}
  fn ray_material_surface(hit:RayHit,index:u32)->GraphResult{
      let t=ray_triangles[hit.triangle];let m=ray_materials[index];let weights=vec3(1.-hit.barycentric.x-hit.barycentric.y,hit.barycentric);
 -    var uv=vec2(dot(vec3(t.na.w,t.nb.w,t.nc.w),weights),dot(t.uv_y.xyz,weights))*m.uv.xy;
 -    uv=vec2(uv.x*m.rotation.x-uv.y*m.rotation.y,uv.x*m.rotation.y+uv.y*m.rotation.x)+m.uv.zw;
 -    let base_uv=vec2(dot(m.base_uv[0].xyz,vec3(uv,1.)),dot(m.base_uv[1].xyz,vec3(uv,1.)));
-+    let uv=ray_shared_uv(ray_texcoord(t,weights,0u),m);
-+    let base_coord=ray_shared_uv(ray_texcoord(t,weights,u32(m.base_uv[0].w)),m);
++    let uv=ray_shared_uv(ray_texcoord(t,weights,0u),m.uv,m.rotation.xy);
++    let base_coord=ray_shared_uv(ray_texcoord(t,weights,u32(m.base_uv[0].w)),m.uv,m.rotation.xy);
 +    let base_uv=vec2(dot(m.base_uv[0].xyz,vec3(base_coord,1.)),dot(m.base_uv[1].xyz,vec3(base_coord,1.)));
      let sampled=ray_sample(base_uv,i32(m.rotation.z),m.sampling);
      let color=unpack4x8unorm(t.colors.x)*weights.x+unpack4x8unorm(t.colors.y)*weights.y+unpack4x8unorm(t.colors.z)*weights.z;
 -    let emission_uv=vec2(dot(m.emission_uv[0].xyz,vec3(uv,1.)),dot(m.emission_uv[1].xyz,vec3(uv,1.)));
-+    let emission_coord=ray_shared_uv(ray_texcoord(t,weights,u32(m.emission_uv[0].w)),m);
++    let emission_coord=ray_shared_uv(ray_texcoord(t,weights,u32(m.emission_uv[0].w)),m.uv,m.rotation.xy);
 +    let emission_uv=vec2(dot(m.emission_uv[0].xyz,vec3(emission_coord,1.)),dot(m.emission_uv[1].xyz,vec3(emission_coord,1.)));
      let emission_map=ray_sample(emission_uv,i32(m.emission_sampling.w),m.emission_sampling);
      var surface = graph_evaluate(m.graph,uv,sampled,m.base*sampled*color,m.properties,

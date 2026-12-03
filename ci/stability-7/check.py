@@ -13,7 +13,9 @@ exe = root / '3DArtWork.exe'
 assets = root / 'crates/io/tests/fixtures'
 neutral = Path(__file__).resolve().parents[1] / 'stability-6/blender/neutral'
 trace = checks / 'import-timing.jsonl'
-env = dict(os.environ, ARTWORK_IMPORT_TRACE=str(trace), ARTFORGE_LANG='ru')
+settings = Path(os.environ.get("RUNNER_TEMP", root.parent)) / "artwork-ru-prefs.json"
+settings.write_text(json.dumps({"language":"ru"}), encoding="utf-8")
+env = dict(os.environ, ARTWORK_IMPORT_TRACE=str(trace), POSEFORGE_SETTINGS=str(settings))
 
 def execute(*args, fail=False):
     started = time.monotonic()

@@ -64,6 +64,7 @@ jobs:
           Copy-Item -LiteralPath $binary -Destination (Join-Path $env:ARTWORK_ROOT '3DArtWork.exe')
 
       - name: Check the executable, icon resources, shaders and example project
+        id: binary
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -107,12 +108,14 @@ jobs:
           python ci/stability-7/check.py $env:ARTWORK_ROOT
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run import and cancellation regressions
+        if: ${{ !cancelled() && steps.binary.outcome == 'success' }}
         shell: pwsh
         run: |
           Set-Location -LiteralPath $env:ARTWORK_ROOT
           cargo test --release --locked --target x86_64-pc-windows-msvc -p poseforge-io --test material_import --test skin_import -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run ray geometry, import UI and localization regressions
+        if: ${{ !cancelled() && steps.binary.outcome == 'success' }}
         shell: pwsh
         run: |
           Set-Location -LiteralPath $env:ARTWORK_ROOT
@@ -123,6 +126,7 @@ jobs:
           cargo test --release --locked --target x86_64-pc-windows-msvc -p artforge --bin 3d-artwork localization::tests::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Test the editor Cancel action during 4K and 8K decoding
+        if: ${{ !cancelled() && steps.binary.outcome == 'success' }}
         shell: pwsh
         run: |
           Set-Location -LiteralPath $env:ARTWORK_ROOT
@@ -132,10 +136,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item (Join-Path $env:ARTWORK_STRESS_DIR 'cancel.json') (Join-Path $env:ARTWORK_ROOT 'checks/cancel.json')
       - name: Open the shipped editor and check the visible window after import
+        if: ${{ !cancelled() && steps.binary.outcome == 'success' }}
         shell: pwsh
         run: |
           python ci/stability-7/window.py $env:ARTWORK_ROOT (Join-Path $env:ARTWORK_ROOT 'checks/gui')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save diagnostic files for an unsuccessful verification
+        if: failure() && steps.binary.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Windows-verification-diagnostics
+          path: |
+            D:/a/_temp/artwork-package/3D-Artwork/3DArtWork.exe
+            D:/a/_temp/artwork-package/3D-Artwork/checks
+          retention-days: 2
       - name: Upload the standalone executable
         uses: actions/upload-artifact@v4
         with:

@@ -112,6 +112,16 @@ jobs:
           Set-Location -LiteralPath $env:ARTWORK_ROOT
           cargo test --release --locked --target x86_64-pc-windows-msvc -p poseforge-io --test material_import --test skin_import -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run ray geometry, import UI and localization regressions
+        shell: pwsh
+        run: |
+          Set-Location -LiteralPath $env:ARTWORK_ROOT
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p poseforge-render --lib world::tests::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p artforge --bin 3d-artwork model_import_tests::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p artforge --bin 3d-artwork localization::tests::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Test the editor Cancel action during 4K and 8K decoding
         shell: pwsh
         run: |

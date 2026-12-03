@@ -1,3 +1,18 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,4 +1,11 @@
+ # 3D Artwork — изменения
++
++## 0.48.3 · Stability 7
++
++- Импорт из Blender сохраняет отдельные UV-развёртки для пяти каналов материала. Привязки сохраняются в проекте и при экспорте GLB.
++- В дополнении Blender появилась команда «Проверить материалы». Она показывает подключённые изображения и предупреждает о недостающих файлах и процедурных узлах.
++- В режиме диагностики `TRACE_IMPORT.cmd` журнал записывает длительность чтения модели, декодирования изображений, передачи текстур видеокарте и первого кадра. Для обычных PNG импорт можно отменить во время декодирования строк.
++- Сообщения о повреждённой модели и отмене импорта объясняют, как продолжить работу.
+ 
+ ## 0.48.3 · Stability 6
+ 
 diff --git a/Cargo.lock b/Cargo.lock
 --- a/Cargo.lock
 +++ b/Cargo.lock
@@ -20,6 +35,15 @@ diff --git a/START_HERE_RU.md b/START_HERE_RU.md
 +Если импорт задерживается, запустите `TRACE_IMPORT.cmd` и откройте модель. В окне запуска будет указан путь к журналу JSONL. В нём записываются чтение модели, декодирование изображений, загрузка текстур на GPU и первый показ кадра после импорта. Записи начала и окончания можно сопоставить по `pid` и `id`. Поле `elapsed_ms` показывает миллисекунды. Кнопка «Отмена» или Esc останавливает импорт.
  
  ## Сборка и запуск
+ 
+@@ -21,7 +23,7 @@
+ 
+ Запустите **BUILD_WINDOWS.cmd** в распакованной папке. Понадобятся Rust 1.99.1, MSVC с Windows SDK и графический драйвер. Скрипт выполняет тесты Rust, проверяет шейдеры, открывает пример проекта и выполняет самопроверку. Затем программа рендерит пробный кадр 128 × 96 на встроенном или дискретном GPU.
+ 
+-После успешной проверки в `dist` появится `3D-Artwork-0.48.3-Stability-6-Windows-x64.zip`. Внутри находятся `3DArtWork.exe`, контрольная сумма, `BUILD.txt`, пробный кадр и журнал с названием адаптера. При ошибке сборка останавливается и сообщает, какая проверка прервала выпуск. Для выборочного запуска доступны параметры `-Verify` и `-GpuCheck` у `scripts/build-release.ps1`.
++После успешной проверки в `dist` появится `3D-Artwork-0.48.3-Stability-7-Windows-x64.zip`. Внутри находятся `3DArtWork.exe`, контрольная сумма, `BUILD.txt`, пробный кадр и журнал с названием адаптера. При ошибке сборка останавливается и сообщает, какая проверка прервала выпуск. Для выборочного запуска доступны параметры `-Verify` и `-GpuCheck` у `scripts/build-release.ps1`.
+ 
+ ## Первые шаги
  
 diff --git a/TRACE_IMPORT.cmd b/TRACE_IMPORT.cmd
 new file mode 100644
@@ -388,15 +412,17 @@ diff --git a/crates/app/src/light_controls.rs b/crates/app/src/light_controls.rs
 diff --git a/crates/app/src/locale/english.rs b/crates/app/src/locale/english.rs
 --- a/crates/app/src/locale/english.rs
 +++ b/crates/app/src/locale/english.rs
-@@ -1144,6 +1144,7 @@
+@@ -1143,7 +1143,9 @@
+     ("Импорт видео", "Importing video"),
      ("Импорт видео превысил 3 минуты; уменьшите длительность или разрешение", "Video import exceeds 3 minutes; reduce duration or resolution"),
      ("Импорт завершён.", "Import complete."),
++    ("Остановка импорта…", "Stopping import…"),
      ("Импорт отменён", "Import cancelled"),
 +    ("Импорт отменён. Можно продолжить работу со сценой или выбрать другой файл.", "Import cancelled. Continue working on the scene or choose another file."),
      ("Импортируются треугольники, strip и fan; преобразуйте линии и точки в меш", "Triangles, strip and fan are imported; convert lines and points into a mesh"),
      ("Импульс взрыва", "Explosion impulse"),
      ("Имя", "Name"),
-@@ -2224,7 +2225,7 @@
+@@ -2224,7 +2226,7 @@
      ("Подготовка сцены… · Esc — отмена", "Preparation of the scene... · Esc to cancel"),
      ("Подготовка формы жидкости… Esc — отменить.", "Preparation of the form of the liquid... Esc – cancel."),
      ("Поддерживаются GLB/glTF, FBX, OBJ, .3dart и список костей .txt.", "GLB/glTF, FBX, OBJ, .3dart and .txt bone list are supported."),
@@ -405,7 +431,7 @@ diff --git a/crates/app/src/locale/english.rs b/crates/app/src/locale/english.rs
      ("Поддерживаются встроенные данные и относительные пути glTF; сетевые URI и file: запрещены", "Embedded data and relative glTF paths are supported; network URIs and file are prohibited"),
      ("Подключить жидкость к таймлайну · ▶ / пробел — запуск и пауза", "Connect the liquid to the timeline · ← / space – start and pause"),
      ("Поднять слой", "Move layer up"),
-@@ -3932,6 +3933,7 @@
+@@ -3932,6 +3934,7 @@
      ("Оттенок · {0}", "Tint · {0}", 1),
      ("Оформление костей · {0}", "Bone appearance · {0}", 1),
      ("Ошибка GPU при рендере кадра: {0}", "GPU error while rendering frame: {0}", 1),
@@ -413,6 +439,21 @@ diff --git a/crates/app/src/locale/english.rs b/crates/app/src/locale/english.rs
      ("Ошибка glTF: {0}", "glTF error: {0}", 1),
      ("Ошибка автосохранения: {0}", "Autosave error: {0}", 1),
      ("Ошибка кэша жидкости: {0}", "Fluid cache error: {0}", 1),
+diff --git a/crates/app/src/locale/translations.rs b/crates/app/src/locale/translations.rs
+--- a/crates/app/src/locale/translations.rs
++++ b/crates/app/src/locale/translations.rs
+@@ -3582,7 +3582,10 @@
+     ("Sucker frequency", ["Sucker-Frequenz", "빨 수 있는 빈도", "サッカー周波数", "吸尘器频率"]),
+     ("Sun", ["Sonne", "태양", "サン", "太阳"]),
+     ("Sun - dot - spotlight", ["Sonne - Punkt - Scheinwerfer", "태양 - 점 - 스포트라이트", "サン - ドット - スポットライト", "太阳 - 点 - 聚光灯"]),
+-    ("Supports PNG, JPEG, TGA, BMP and DDS (BC1/BC2/BC3); convert this card to PNG", ["Unterstützt PNG, JPEG, TGA, BMP und DDS (BC1/BC2/BC3); konvertieren Sie diese Karte in PNG", "PNG, JPEG, TGA, BMP 및 DDS (BC1/BC2/BC3) 지원; PNG로 이 카드를 변환", "PNG、JPEG、TGA、BMP、DDS(BC1/BC2/BC3)に対応。このカードをPNGに変換", "支持PNG,JPEG,TGA,BMP和DDS(BC1/BC2/BC3);将此卡转换为PNG"]),
++    ("Supported formats are PNG, JPEG, TGA, BMP and DDS (BC1/BC2/BC3). Convert this texture to PNG", ["Unterstützt werden PNG, JPEG, TGA, BMP und DDS (BC1/BC2/BC3). Konvertieren Sie die Textur in PNG.", "PNG, JPEG, TGA, BMP, DDS(BC1/BC2/BC3)를 지원합니다. 텍스처를 PNG로 변환하세요.", "PNG、JPEG、TGA、BMP、DDS（BC1/BC2/BC3）に対応しています。テクスチャをPNGに変換してください。", "支持 PNG、JPEG、TGA、BMP 和 DDS（BC1/BC2/BC3）。请将纹理转换为 PNG。"]),
++    ("Import cancelled. Continue working on the scene or choose another file.", ["Import abgebrochen. Bearbeiten Sie die Szene weiter oder wählen Sie eine andere Datei.", "가져오기를 취소했습니다. 장면을 계속 편집하거나 다른 파일을 선택하세요.", "読み込みをキャンセルしました。シーンの編集を続けるか、別のファイルを選んでください。", "已取消导入。您可以继续编辑场景或选择其他文件。"]),
++    ("Stopping import…", ["Import wird angehalten…", "가져오기를 중지하는 중…", "読み込みを停止しています…", "正在停止导入…"]),
++    ("Could not read the model “{0}”. Check the download or export it again from Blender.", ["Das Modell „{0}“ konnte nicht gelesen werden. Prüfen Sie den Download oder exportieren Sie es erneut aus Blender.", "모델 ‘{0}’을 읽을 수 없습니다. 다운로드가 완료됐는지 확인하거나 Blender에서 다시 내보내세요.", "モデル「{0}」を読み込めません。ダウンロードが完了したか確認するか、Blenderから再度書き出してください。", "无法读取模型“{0}”。请检查下载是否完整，或从 Blender 重新导出。"]),
+     ("Surface", ["Oberfläche", "표면", "サーフェス", "表面"]),
+     ("Surface Updated · Ctrl+Z to undo", ["Oberflächenaktualisiert · Ctrl+Z auf undo", "표면 업데이트 · Ctrl+Z 에 undo", "表面は更新しました · Ctrl+Z に undo", "表面更新 ^ Ctrl+Z 以撤销"]),
+     ("Surface and shape", ["Oberfläche und Form", "표면과 형태", "表面と形状", "表面与形状"]),
 diff --git a/crates/app/src/material_library.rs b/crates/app/src/material_library.rs
 --- a/crates/app/src/material_library.rs
 +++ b/crates/app/src/material_library.rs
@@ -464,6 +505,15 @@ diff --git a/crates/app/src/model_import_tests.rs b/crates/app/src/model_import_
      assert_eq!(app.editor.project, before);
      assert_eq!(app.editor.undo_len(), 0);
  }
+@@ -249,7 +249,7 @@
+     cancel.store(true, Ordering::Relaxed);
+     drop(tx);
+     wait_for_import(&mut app);
+-    assert!(app.status.contains("отменена"));
++    assert!(app.status.contains("Импорт отменён"));
+     assert_eq!(app.editor.undo_len(), 0);
+     let (tx, receiver) = mpsc::channel();
+     app.job = Some(Job {
 @@ -321,3 +321,40 @@
          assert!(app.editor.project.nodes.len() > before.nodes.len());
      }
@@ -516,6 +566,14 @@ diff --git a/crates/core/src/authoring.rs b/crates/core/src/authoring.rs
                              uv: [(va.uv[0] + vb.uv[0]) * 0.5, (va.uv[1] + vb.uv[1]) * 0.5],
                              color: std::array::from_fn(|i| (va.color[i] + vb.color[i]) * 0.5),
                              ..Vertex::default()
+@@ -703,6 +704,7 @@
+                     .iter()
+                     .chain(&v.normal)
+                     .chain(&v.uv)
++                    .chain(v.extra_uvs.as_slice().iter().flatten())
+                     .any(|x| !x.is_finite())
+             })
+         {
 diff --git a/crates/core/src/component_mesh.rs b/crates/core/src/component_mesh.rs
 --- a/crates/core/src/component_mesh.rs
 +++ b/crates/core/src/component_mesh.rs
@@ -1176,7 +1234,21 @@ diff --git a/crates/io/src/import.rs b/crates/io/src/import.rs
                  topology: None,
                  morph_targets,
              });
-@@ -1084,16 +1119,17 @@
+@@ -606,6 +641,13 @@
+         }
+     }
+     check()?;
++    if !material_variants.is_empty() {
++        // Keep authored unused materials, but drop the template when every primitive
++        // had to use a reduced variant. The report must describe actual bindings.
++        let used: BTreeSet<_> = project.meshes.iter().filter_map(|m| m.material).collect();
++        let templates: BTreeSet<_> = material_variants.keys().map(|(i, _)| project.materials[*i].id).collect();
++        project.materials.retain(|m| used.contains(&m.id) || !templates.contains(&m.id));
++    }
+     progress(0.55, "Иерархия и скелеты");
+     let mut parents = BTreeMap::new();
+     for node in doc.nodes() {
+@@ -1084,16 +1126,17 @@
      buffers: &[gltf::buffer::Data],
      name: &str,
      budget: usize,
@@ -1197,7 +1269,7 @@ diff --git a/crates/io/src/import.rs b/crates/io/src/import.rs
              )
          }
          gltf::image::Source::Uri { uri, .. } if uri.starts_with("data:") => {
-@@ -1106,7 +1142,7 @@
+@@ -1106,7 +1149,7 @@
              }
              let bytes =
                  gltf::buffer::Data::from_source(gltf::buffer::Source::Uri(uri), Some(base))?;
@@ -1206,7 +1278,7 @@ diff --git a/crates/io/src/import.rs b/crates/io/src/import.rs
          }
          gltf::image::Source::Uri { uri, .. } => {
              let resource =
-@@ -1117,10 +1153,10 @@
+@@ -1117,10 +1160,10 @@
                      resource.path.display()
                  ));
              }
@@ -1394,17 +1466,18 @@ diff --git a/crates/io/tests/material_import.rs b/crates/io/tests/material_impor
      }
  }
  
-@@ -140,7 +142,8 @@
+@@ -140,7 +142,9 @@
      let mut value = textured_fixture(dir.path());
      value["materials"][0]["normalTexture"] = serde_json::json!({"index":0,"texCoord":1});
      let result = import_gltf(write_gltf(dir.path(), &value)).unwrap();
 -    assert!(result.project.materials[0].normal_texture.is_none());
++    assert_eq!(result.project.materials.len(), 1);
 +    let drawn = result.project.material(result.project.meshes[0].material.unwrap()).unwrap();
 +    assert!(drawn.normal_texture.is_none());
      assert!(result
          .report
          .warnings
-@@ -325,7 +328,7 @@
+@@ -325,7 +329,7 @@
          imported.project.meshes[0]
              .vertices
              .iter()
@@ -1413,7 +1486,7 @@ diff --git a/crates/io/tests/material_import.rs b/crates/io/tests/material_impor
              .collect::<Vec<_>>(),
          uv
      );
-@@ -443,3 +446,20 @@
+@@ -443,3 +447,36 @@
              .any(|warning| warning.contains(extension)));
      }
  }
@@ -1433,6 +1506,22 @@ diff --git a/crates/io/tests/material_import.rs b/crates/io/tests/material_impor
 +        for set in 0..=1 { assert_eq!(got.tex_coord(set), expected.tex_coord(set)); }
 +    }
 +    assert_eq!(roundtrip.materials[0].texture_sets, original.materials[0].texture_sets);
++}
++
++#[test]
++fn shared_material_only_loses_an_unavailable_uv_on_the_affected_primitive() {
++    let dir = tempfile::tempdir().unwrap();
++    let mut scene = textured_fixture(dir.path());
++    scene["materials"][0]["normalTexture"] = serde_json::json!({"index":0,"texCoord":1});
++    let prims = scene["meshes"][0]["primitives"].as_array_mut().unwrap();
++    let mut complete = prims[0].clone();
++    complete["attributes"]["TEXCOORD_1"] = complete["attributes"]["TEXCOORD_0"].clone();
++    prims.push(complete);
++    let imported = import_gltf(write_gltf(dir.path(), &scene)).unwrap().project;
++    assert_eq!(imported.materials.len(), 2);
++    let m = |i: usize| imported.material(imported.meshes[i].material.unwrap()).unwrap();
++    assert!(m(0).normal_texture.is_none() && m(1).normal_texture.is_some());
++    assert_eq!(m(0).base_color_texture, m(1).base_color_texture);
 +}
 diff --git a/crates/render/src/lib.rs b/crates/render/src/lib.rs
 --- a/crates/render/src/lib.rs
@@ -1749,6 +1838,34 @@ diff --git a/crates/render/src/world.rs b/crates/render/src/world.rs
      Ok((nodes, triangles))
  }
  // Weld positions across UV/normal seams. Only closed, consistently oriented
+@@ -1212,6 +1235,27 @@
+         assert_eq!(std::mem::size_of::<RayTriangle>(), 128);
+         assert_eq!(std::mem::size_of::<RayNode>(), 48);
+     }
++    #[test]
++    fn ray_uv_records_follow_all_reordered_triangles_and_stay_out_of_traversal() {
++        let mut p = Project::default();
++        let mut mesh = box_mesh(1, "uv", Vec3::ONE, None);
++        for vertex in mesh.vertices.iter_mut() {
++            vertex.extra_uvs.set(1, [vertex.position[0], vertex.position[2]]);
++        }
++        p.meshes.push(mesh);
++        let mut node = Node::new(2, "uv");
++        node.mesh = Some(1);
++        p.nodes.push(node);
++        let (nodes, triangles) = build_geometry(&p, &p.global_transforms().unwrap(), false).unwrap();
++        let end = nodes[0].meta[0] as usize;
++        assert_eq!(nodes.len(), end + triangles.len());
++        for tri in triangles {
++            let at = end + tri.uv_y[3] as usize - 1;
++            assert_eq!(nodes[at].low[..3], [tri.a[0], tri.b[0], tri.c[0]]);
++            assert_eq!(nodes[at].high[..3], [tri.a[2], tri.b[2], tri.c[2]]);
++        }
++    }
++
+     #[test]
+     fn bvh_contains_transformed_morph_geometry_and_partitions_every_triangle_once() {
+         let mut p = Project::default();
 diff --git a/crates/render/src/world.wgsl b/crates/render/src/world.wgsl
 --- a/crates/render/src/world.wgsl
 +++ b/crates/render/src/world.wgsl
@@ -1822,6 +1939,14 @@ diff --git a/scripts/build-release.ps1 b/scripts/build-release.ps1
          Copy-Item -LiteralPath (Join-Path $ProjectRoot $File) -Destination (Join-Path $Package $File)
      }
      foreach ($Directory in @("docs", "examples", "third-party-licenses")) {
+@@ -108,6 +108,7 @@
+ 3. Для импорта откройте GLB, glTF, FBX или OBJ.
+    Для экспорта из Blender установите 3D-Artwork-Blender.zip и выберите «Файл → Экспорт → 3D Artwork (.glb)».
+    Подробности в docs/BLENDER_EXPORT.md.
++4. Для записи времени импорта запустите TRACE_IMPORT.cmd. Путь к журналу появится в окне запуска.
+ 
+ Нужен совместимый графический драйвер. Если запуск завершается ошибкой,
+ откройте START_WINDOWS.cmd, чтобы прочитать сообщение в консоли.
 diff --git a/scripts/test_blender_export.py b/scripts/test_blender_export.py
 --- a/scripts/test_blender_export.py
 +++ b/scripts/test_blender_export.py

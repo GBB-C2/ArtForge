@@ -121,6 +121,11 @@ jobs:
           cargo test --release --locked --target x86_64-pc-windows-msvc -p artforge --bin 3d-artwork cancel_during_png_scanlines_keeps_the_scene_and_history -- --ignored --test-threads=1 --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item (Join-Path $env:ARTWORK_STRESS_DIR 'cancel.json') (Join-Path $env:ARTWORK_ROOT 'checks/cancel.json')
+      - name: Open the shipped editor and check the visible window after import
+        shell: pwsh
+        run: |
+          python ci/stability-7/window.py $env:ARTWORK_ROOT (Join-Path $env:ARTWORK_ROOT 'checks/gui')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload the standalone executable
         uses: actions/upload-artifact@v4
         with:

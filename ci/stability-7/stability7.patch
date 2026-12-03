@@ -101,19 +101,21 @@ diff --git a/addons/blender/artforge_export/__init__.py b/addons/blender/artforg
          column.prop(self, "animations")
          column.prop(self, "bake_keyed_modifiers")
          column.prop(self, "open_after")
-@@ -170,6 +212,11 @@
+@@ -170,6 +212,13 @@
          if "gltf" not in dir(bpy.ops.export_scene):
              self.report({"ERROR"}, tr("Enable the glTF 2.0 add-on in Blender Preferences"))
              return {"CANCELLED"}
 +
 +        rows = scan(selected if selected is not None else scene.objects)
-+        for kind, material, detail in rows:
-+            if kind != "image":
-+                self.report({"WARNING"}, material + " · " + tr(_ROW_TEXT[kind]) + " · " + detail)
++        warnings = [row for row in rows if row[0] != "image"]
++        for kind, material, detail in warnings[:3]:
++            self.report({"WARNING"}, material + " · " + tr(_ROW_TEXT[kind]) + " · " + detail)
++        if len(warnings) > 3:
++            self.report({"WARNING"}, tr("See all entries under Check Materials") + " · " + str(len(warnings)))
  
          destination = Path(bpy.path.ensure_ext(bpy.path.abspath(self.filepath), self.filename_ext)).absolute()
          try:
-@@ -220,6 +267,15 @@
+@@ -220,6 +269,16 @@
  
  
  _RU = {
@@ -126,10 +128,11 @@ diff --git a/addons/blender/artforge_export/__init__.py b/addons/blender/artforg
 +    ("*", "Check the node result in glTF"): "Проверьте результат узла в glTF",
 +    ("*", "No connected texture images or procedural inputs"): "Подключённых текстур и процедурных узлов нет",
 +    ("*", "Page"): "Страница",
++    ("*", "See all entries under Check Materials"): "Полный список доступен через «Проверить материалы»",
      ("Operator", "Export to 3D Artwork"): "Экспорт в 3D Artwork",
      ("*", "Export the active scene as a self-contained GLB for 3D Artwork"): "Экспортировать активную сцену в GLB для 3D Artwork",
      ("*", "3D Artwork executable"): "Программа 3D Artwork",
-@@ -241,6 +297,7 @@
+@@ -241,6 +300,7 @@
  def register():
      bpy.app.translations.register(__package__, {"ru_RU": _RU})
      bpy.utils.register_class(ArtForgePreferences)
@@ -137,7 +140,7 @@ diff --git a/addons/blender/artforge_export/__init__.py b/addons/blender/artforg
      bpy.utils.register_class(ExportArtForge)
      bpy.types.TOPBAR_MT_file_export.append(menu_export)
  
-@@ -248,5 +305,6 @@
+@@ -248,5 +308,6 @@
  def unregister():
      bpy.types.TOPBAR_MT_file_export.remove(menu_export)
      bpy.utils.unregister_class(ExportArtForge)
@@ -300,7 +303,7 @@ diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
                  let finished = !matches!(msg, JobMessage::Progress(_));
 -                self.status = match (self.job.as_ref().is_some_and(|j| j.label == IMAGE_EXPORT_JOB), finished) {
 +                self.status = if self.job.as_ref().is_some_and(|j| j.label == MODEL_IMPORT_JOB) {
-+                    "Импорт отменён. Можно продолжить работу со сценой или выбрать другой файл."
++                    if finished { "Импорт отменён. Можно продолжить работу со сценой или выбрать другой файл." } else { "Остановка импорта…" }
 +                } else { match (self.job.as_ref().is_some_and(|j| j.label == IMAGE_EXPORT_JOB), finished) {
                      (true, false) => "Остановка рендера…",
                      (true, true) => "Рендер отменён.",
@@ -314,7 +317,7 @@ diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
                      match self.editor.commit_prepared("Импорт", i.edit) {
                          Ok(()) => {
                              i.picks.install();
-+                            self.import_first_frame = poseforge_core::ImportTrace::begin("first_present_after_import", &self.editor.project.title);
++                            self.import_first_frame = poseforge_core::ImportTrace::begin("first_present_after_import", &i.source_name);
                              self.editor.selected = i.roots.first().copied();
                              if i.has_skeleton {
                                  self.preferences.skeleton = true;
@@ -422,6 +425,33 @@ diff --git a/crates/app/src/material_library.rs b/crates/app/src/material_librar
              if !c.load(Ordering::Relaxed) {
                  let _ = tx.send(match result {
                      Ok(t) => JobMessage::NodeImageLoaded(t, material, node),
+diff --git a/crates/app/src/model_import.rs b/crates/app/src/model_import.rs
+--- a/crates/app/src/model_import.rs
++++ b/crates/app/src/model_import.rs
+@@ -6,6 +6,7 @@
+ use std::sync::atomic::{AtomicBool, Ordering};
+ 
+ pub(super) struct PreparedImport {
++    pub source_name: String,
+     pub edit: PreparedProjectEdit,
+     pub picks: crate::picking::PreparedPicks,
+     pub roots: Vec<u64>,
+@@ -30,6 +31,7 @@
+         }
+     };
+     check()?;
++    let source_name = imported.project.title.clone();
+     let warning_count = imported.report.warnings.len() + imported.report.missing_textures.len();
+     let heading = if warning_count == 0 {
+         "Импорт".to_owned()
+@@ -67,6 +69,7 @@
+         PreparedProjectEdit::new(before, after).map_err(|e| IoError::Invalid(e.to_string()))?;
+     check()?;
+     Ok(PreparedImport {
++        source_name,
+         edit,
+         picks,
+         roots,
 diff --git a/crates/app/src/model_import_tests.rs b/crates/app/src/model_import_tests.rs
 --- a/crates/app/src/model_import_tests.rs
 +++ b/crates/app/src/model_import_tests.rs
@@ -1726,12 +1756,12 @@ diff --git a/crates/render/src/world.wgsl b/crates/render/src/world.wgsl
      return mix(mix(ray_texel(base,layer,settings.xy),ray_texel(base+vec2(1,0),layer,settings.xy),f.x),
          mix(ray_texel(base+vec2(0,1),layer,settings.xy),ray_texel(base+vec2(1,1),layer,settings.xy),f.x),f.y);
  }
-+fn ray_texcoord(t:RayTriangle, weights:vec3<f32>, set:u32)->vec2<f32> {
-+    if set==0u {return vec2(dot(vec3(t.na.w,t.nb.w,t.nc.w),weights),dot(t.uv_y.xyz,weights));}
++fn ray_texcoord(t:RayTriangle, weights:vec3<f32>, layer_index:u32)->vec2<f32> {
++    if layer_index==0u {return vec2(dot(vec3(t.na.w,t.nb.w,t.nc.w),weights),dot(t.uv_y.xyz,weights));}
 +    if t.uv_y.w<1. {return vec2(0.);}
 +    let first=world.counts.x+u32(t.uv_y.w)-1u;
-+    if set>ray_nodes[first].info.x {return vec2(0.);}
-+    let record=ray_nodes[first+set-1u];
++    if layer_index>ray_nodes[first].info.x {return vec2(0.);}
++    let record=ray_nodes[first+layer_index-1u];
 +    return vec2(dot(record.low.xyz,weights),dot(record.high.xyz,weights));
 +}
 +fn ray_shared_uv(coord:vec2<f32>,transform:vec4<f32>,rotation:vec2<f32>)->vec2<f32>{

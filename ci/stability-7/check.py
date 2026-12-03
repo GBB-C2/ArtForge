@@ -94,3 +94,60 @@ events=[json.loads(line) for line in trace.read_text(encoding='utf-8').splitline
 stages={e['stage'] for e in events if e['event']=='end'}
 assert {'read_model','read_buffers','decode_image','png_scanlines','gpu_upload','first_offscreen_frame'}<=stages,stages
 (checks/'diagnostics.json').write_text(json.dumps({'workloads':timings,'damaged_model':message.strip(),'unsupported_image':warning,'stages':sorted(stages)},ensure_ascii=False,indent=2),encoding='utf-8')
+
+# Distinguish the sampled normal UV visually. Two reference files share a white
+# base image and the same lighting. Only the normal coordinates change.
+def write_glb(path, doc, binary):
+    text=json.dumps(doc,ensure_ascii=False,separators=(',',':')).encode('utf-8')
+    text+=b' '*(-len(text)%4); binary+=bytes(-len(binary)%4)
+    path.write_bytes(struct.pack('<4sIIII',b'glTF',2,28+len(text)+len(binary),len(text),0x4E4F534A)+text+struct.pack('<II',len(binary),0x004E4942)+binary)
+def png_pixels(path):
+    raw=path.read_bytes();p=8;data=[]
+    while p<len(raw):
+        n,tag=struct.unpack_from('>I4s',raw,p);part=raw[p+8:p+8+n];p+=12+n
+        if tag==b'IHDR': width,height,depth,color,*_=struct.unpack('>IIBBBBB',part)
+        if tag==b'IDAT': data.append(part)
+    assert depth==8 and color in (2,6)
+    channels=3 if color==2 else 4;stride=width*channels;stream=zlib.decompress(b''.join(data));rows=[];prior=bytes(stride)
+    for y in range(height):
+        offset=y*(stride+1);kind=stream[offset];row=bytearray(stream[offset+1:offset+stride+1])
+        for x in range(stride):
+            a=row[x-channels] if x>=channels else 0;b=prior[x];c=prior[x-channels] if x>=channels else 0
+            if kind==0: predicted=0
+            elif kind==1: predicted=a
+            elif kind==2: predicted=b
+            elif kind==3: predicted=(a+b)//2
+            else:
+                assert kind==4
+                v=a+b-c;d=[abs(v-a),abs(v-b),abs(v-c)];predicted=(a,b,c)[d.index(min(d))]
+            row[x]=(row[x]+predicted)&255
+        prior=row;rows.append(bytes(row))
+    return rows,channels
+doc, raw_bin = parse(neutral/'blender-two-uv.glb')
+bin_data=bytearray(raw_bin)
+attrs=doc['meshes'][0]['primitives'][0]['attributes']
+acc=doc['accessors'][attrs['TEXCOORD_0']];view=doc['bufferViews'][acc['bufferView']]
+for idx,(u,v) in enumerate(coords(doc,bin_data,1)):
+    struct.pack_into('<ff',bin_data,view.get('byteOffset',0)+acc.get('byteOffset',0)+idx*view.get('byteStride',8),1-u,v)
+m=doc['materials'][0];normaltex=m['normalTexture'];basetex=m['pbrMetallicRoughness']['baseColorTexture']
+for tex,row in [(normaltex,bytes((128,128,255,255))*2+bytes((255,128,128,255))*2),(basetex,bytes((210,210,210,255))*4)]:
+    image_ref=doc['textures'][tex['index']]['source'];payload=png(4,4,[row]*4)
+    while len(bin_data)%4: bin_data.append(0)
+    doc['bufferViews'][doc['images'][image_ref]['bufferView']]={'buffer':0,'byteOffset':len(bin_data),'byteLength':len(payload)}
+    bin_data.extend(payload)
+doc['buffers'][0]['byteLength']=len(bin_data)
+frames={}
+for label,bc,norm in [('mixed',1,0),('reference',0,0),('wrong-layer',1,1)]:
+    basetex['texCoord']=bc;normaltex['texCoord']=norm
+    scene=stress/f'normal-{label}.glb';write_glb(scene,doc,bin_data[:])
+    output=checks/f'normal-{label}.png';execute('--render',scene,output,128,128)
+    frames[label]=png_pixels(output)[0]
+assert frames['mixed']==frames['reference'],'Normal map disagrees with the separately rendered reference'
+changed=sum(a!=b for row1,row2 in zip(frames['mixed'],frames['wrong-layer']) for a,b in zip(row1,row2))
+assert changed>150,'Wrong normal set had too little visible effect: '+str(changed)
+print('Independent normal map verified against both reference renders;',changed,'different channel values',flush=True)
+for layer in range(2,8): attrs[f'TEXCOORD_{layer}']=attrs['TEXCOORD_1']
+basetex['texCoord']=7;normaltex['texCoord']=0
+scene=stress/'eight-uvs.glb';write_glb(scene,doc,bin_data[:])
+out=stress/'eight-uvs-roundtrip.glb';execute('--export-glb',scene,out)
+d,b=parse(out);assert (d['materials'][0]['pbrMetallicRoughness']['baseColorTexture']['texCoord']==7 and all('TEXCOORD_'+str(i) in d['meshes'][0]['primitives'][0]['attributes'] for i in range(8)))

@@ -1103,7 +1103,7 @@ diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_contr
 diff --git a/crates/app/src/modifier_controls_tests.rs b/crates/app/src/modifier_controls_tests.rs
 --- a/crates/app/src/modifier_controls_tests.rs
 +++ b/crates/app/src/modifier_controls_tests.rs
-@@ -908,3 +908,23 @@
+@@ -908,3 +908,26 @@
      assert!(a.editor.project.folder_modifier_node(101).is_some());
      assert!(a.editor.undo());assert_eq!(a.editor.project,before);
  }
@@ -1121,8 +1121,11 @@ diff --git a/crates/app/src/modifier_controls_tests.rs b/crates/app/src/modifier
 +    a.modifier_action(M::Duplicate(1,row));
 +    let (_,copy)=a.procedural.selected.unwrap();
 +    assert_ne!(copy,row);
-+    assert!(!a.procedural.expanded.contains(&(1,row)));
-+    assert!(!a.procedural.expanded.contains(&(1,copy)));
++    let panel=a.build_ui();
++    for id in [row,copy] {
++        assert!(panel.action_point(&Action::Modifier(M::Field(1,id,1))).is_some());
++        assert!(panel.action_point(&Action::Modifier(M::Field(1,id,2))).is_none());
++    }
 +    assert!(a.collapsed.contains(&1));
 +    assert!(!a.scene_tools.material_expanded.contains(&1));
 +    assert!(a.scene_tools.closed_branches.contains(&(1,ui::SceneBranch::Modifiers)));

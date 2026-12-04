@@ -126,10 +126,12 @@ jobs:
         shell: pwsh
         run: |
           Set-Location -LiteralPath $env:ARTWORK_ROOT
+          $failures = @()
           foreach ($suite in @('workspace42_tests::', 'curve_binding_tests::', 'modifier_controls_tests::', 'camera_effect_controls::tests::', 'localization::tests::', 'animation_overlay::tests::', 'animation_interaction_tests::', 'material_interaction_tests::node_parameter_sliders', 'material_interaction_tests::pbr_output_edits', 'runtime_polish_tests::')) {
             cargo test --release --locked --target x86_64-pc-windows-msvc -p artforge --bin 3d-artwork $suite -- --test-threads=1
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($LASTEXITCODE -ne 0) { $failures += $suite }
           }
+          if ($failures.Count -gt 0) { throw ('Failed editor suites: ' + ($failures -join ', ')) }
       - name: Verify the packaged editor renders five camera grades
         shell: pwsh
         run: |

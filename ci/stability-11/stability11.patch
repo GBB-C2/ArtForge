@@ -111,7 +111,15 @@ diff --git a/crates/app/src/animation_overlay.rs b/crates/app/src/animation_over
  use poseforge_render::View;
  use std::cell::RefCell;
  use std::collections::{hash_map::DefaultHasher, BTreeMap, BTreeSet};
-@@ -46,6 +46,7 @@
+@@ -39,6 +39,7 @@
+     source: Option<Source>,
+     path: Option<PathSamples>,
+     ghosts: Option<GhostSamples>,
++    focused_key: Option<PathHandle>,
+     source_builds: usize,
+     path_builds: usize,
+     ghost_builds: usize,
+@@ -46,6 +47,7 @@
  struct Source {
      project: Project,
      selected: NodeId,
@@ -119,7 +127,7 @@ diff --git a/crates/app/src/animation_overlay.rs b/crates/app/src/animation_over
      selected_locked: bool,
      path_ancestors: BTreeSet<NodeId>,
      joints: Vec<(NodeId, bool)>,
-@@ -55,6 +56,15 @@
+@@ -55,6 +57,15 @@
      range: [u32; 2],
      points: Vec<(f64, Option<Vec3>)>,
      breaks: Vec<bool>,
@@ -135,7 +143,7 @@ diff --git a/crates/app/src/animation_overlay.rs b/crates/app/src/animation_over
  }
  struct GhostSamples {
      frames: [Option<u32>; 2],
-@@ -68,11 +78,15 @@
+@@ -68,11 +79,15 @@
  struct Inputs<'a> {
      signature: u64,
      selected: NodeId,
@@ -151,7 +159,7 @@ diff --git a/crates/app/src/animation_overlay.rs b/crates/app/src/animation_over
      path_ancestors: BTreeSet<NodeId>,
      joints: Vec<(NodeId, bool)>,
  }
-@@ -82,6 +96,20 @@
+@@ -82,6 +97,20 @@
      /// key edits, Undo, ancestor transforms and visibility changes automatically.
      pub(crate) fn invalidate(&self) {
          *self.cache.borrow_mut() = Cache::default();
@@ -163,7 +171,7 @@ diff --git a/crates/app/src/animation_overlay.rs b/crates/app/src/animation_over
 +        let source = cache.source.as_ref()?;
 +        if source.clip_index != clip_index || source.selected != node || source.selected_locked { return None; }
 +        let cursor = Vec2::from_array(pixel);
-+        cache.path.as_ref()?.handles.iter().filter_map(|h| {
++        cache.path.as_ref()?.handles.iter().chain(cache.focused_key.iter()).filter_map(|h| {
 +            let clip = matrix * h.world.extend(1.);
 +            if clip.z < 0. || clip.z > clip.w { return None; }
 +            let distance = cursor.distance_squared(screen(viewport,clip)?);
@@ -172,7 +180,7 @@ diff --git a/crates/app/src/animation_overlay.rs b/crates/app/src/animation_over
      }
  
      #[allow(clippy::too_many_arguments)]
-@@ -114,12 +142,13 @@
+@@ -114,12 +143,13 @@
          let inputs = match prepare(project, clip, selected, rig_root, self.ghosts) {
              Ok(inputs) => inputs,
              Err(message) => {
@@ -187,12 +195,31 @@ diff --git a/crates/app/src/animation_overlay.rs b/crates/app/src/animation_over
              .clamp(0., u32::MAX as f64) as u32;
          let range = [
              frame_range[0].min(frame_range[1]).min(max_frame),
-@@ -203,6 +232,17 @@
+@@ -140,12 +170,18 @@
+             cache.signature = Some(inputs.signature);
+             cache.source = Some(inputs.into_source());
+             cache.path = None;
++            cache.focused_key = None;
+             cache.ghosts = None;
+             cache.source_builds += 1;
+         }
+         if self.path && cache.path.as_ref().is_none_or(|p| p.range != range) {
++            cache.focused_key = None;
+             cache.path = cache.source.as_ref().map(|s| sample_path(s, range));
+             cache.path_builds += 1;
++        }
++        if self.path && cache.focused_key.is_none_or(|h| h.time != time) {
++            cache.focused_key = cache.source.as_ref().zip(cache.path.as_ref())
++                .and_then(|(source,path)| focused_key(source,path,time));
+         }
+         if self.ghosts
+             && cache
+@@ -203,6 +239,17 @@
                          source.selected_locked,
                      );
                  }
 +                let p = ui.palette();
-+                for handle in &path.handles {
++                for handle in path.handles.iter().chain(cache.focused_key.iter()) {
 +                    let clip = matrix * handle.world.extend(1.);
 +                    if clip.z < 0. || clip.z > clip.w { continue; }
 +                    let Some(c) = screen(viewport,clip) else { continue; };
@@ -205,7 +232,7 @@ diff --git a/crates/app/src/animation_overlay.rs b/crates/app/src/animation_over
              }
          }
          if self.ghosts {
-@@ -228,8 +268,13 @@
+@@ -228,8 +275,13 @@
              ),
              _ => String::new(),
          };
@@ -220,7 +247,7 @@ diff --git a/crates/app/src/animation_overlay.rs b/crates/app/src/animation_over
      }
  }
  
-@@ -251,8 +296,8 @@
+@@ -251,8 +303,8 @@
      }
      let nodes: BTreeMap<_, _> = project.nodes.iter().map(|n| (n.id, n)).collect();
      let ancestor_chain = ancestors(selected, &nodes)?;
@@ -231,7 +258,7 @@ diff --git a/crates/app/src/animation_overlay.rs b/crates/app/src/animation_over
          return Err("Выбранная ветвь скрыта");
      }
      let scope = rig_root
-@@ -264,7 +309,9 @@
+@@ -264,7 +316,9 @@
                  .copied()
                  .unwrap_or_else(|| *ancestor_chain.last().unwrap())
          });
@@ -242,7 +269,7 @@ diff --git a/crates/app/src/animation_overlay.rs b/crates/app/src/animation_over
      let mut required = path_ancestors.clone();
      let mut joints = Vec::new();
      if ghosts {
-@@ -303,6 +350,7 @@
+@@ -303,6 +357,7 @@
              }
          }
      }
@@ -250,7 +277,7 @@ diff --git a/crates/app/src/animation_overlay.rs b/crates/app/src/animation_over
      if required.len() > MAX_RELEVANT_NODES {
          return Err("Подсказки: слишком длинная иерархия");
      }
-@@ -311,14 +359,119 @@
+@@ -311,14 +366,119 @@
          .iter()
          .filter_map(|id| nodes.get(id).copied())
          .collect();
@@ -373,7 +400,7 @@ diff --git a/crates/app/src/animation_overlay.rs b/crates/app/src/animation_over
              return Err("Подсказки: предел 200 000 ключей");
          }
          let components = if channel.property == Property::Rotation {
-@@ -351,58 +504,7 @@
+@@ -351,58 +511,7 @@
          }
          channels.push(channel);
      }
@@ -433,7 +460,7 @@ diff --git a/crates/app/src/animation_overlay.rs b/crates/app/src/animation_over
  }
  
  fn ancestors(id: NodeId, nodes: &BTreeMap<NodeId, &Node>) -> Result<Vec<NodeId>, &'static str> {
-@@ -433,6 +535,10 @@
+@@ -433,6 +542,10 @@
              .map(|source| {
                  let mut node = Node::new(source.id, "");
                  node.parent = source.parent;
@@ -444,7 +471,7 @@ diff --git a/crates/app/src/animation_overlay.rs b/crates/app/src/animation_over
                  node.transform = source.transform;
                  node.is_joint = source.is_joint;
                  node.visible = source.visible;
-@@ -462,17 +568,15 @@
+@@ -462,17 +575,15 @@
              nodes,
              fps: self.fps,
              duration: self.duration,
@@ -466,7 +493,7 @@ diff --git a/crates/app/src/animation_overlay.rs b/crates/app/src/animation_over
              path_ancestors: self.path_ancestors,
              joints: self.joints,
              edges,
-@@ -481,25 +585,57 @@
+@@ -481,25 +592,45 @@
  }
  fn sample_path(source: &Source, range: [u32; 2]) -> PathSamples {
      let count = ((range[1] as u64 - range[0] as u64 + 1).min(MAX_PATH_SAMPLES as u64)) as usize;
@@ -484,7 +511,7 @@ diff --git a/crates/app/src/animation_overlay.rs b/crates/app/src/animation_over
 -        })
 -        .collect();
 +    let fps = f64::from(source.project.fps);
-+    let t0 = f64::from(range[0]) / fps;
++    let t0 = (f64::from(range[0]) / fps).min(source.project.duration);
 +    let t1 = (f64::from(range[1]) / fps).min(source.project.duration);
 +    let channel = source.project.clips[0].channels.iter().find(|c| c.node == source.selected && c.property == Property::Translation);
 +    // Keep actual key times, including subframes. Limit independent evaluations per redraw.
@@ -511,22 +538,10 @@ diff --git a/crates/app/src/animation_overlay.rs b/crates/app/src/animation_over
 +    }
 +    times.sort_by(|a,b| a.0.total_cmp(&b.0));
 +    let mut handles = Vec::new();
-+    let empty = BTreeMap::new();
 +    let points: Vec<_> = times.iter().map(|&(time,index)| {
-+        let world = poseforge_core::evaluate_base(&source.project,Some(0),time,&empty).ok().and_then(|e| {
-+            let global = e.global.get(&source.selected)?;
-+            let world = global.w_axis.truncate();
-+            if !world.is_finite() { return None; }
-+            if let Some(index) = index.filter(|_| !source.selected_locked) {
-+                let inverse_frame = e.local.get(&source.selected)?.matrix() * global.inverse();
-+                let influence = key_influence(source,index);
-+                if inverse_frame.is_finite() && influence.is_finite() && influence.abs()>1e-6 {
-+                    handles.push(PathHandle { index,time,world,inverse_frame,influence });
-+                }
-+            }
-+            Some(world)
-+        });
-+        (time*fps, world)
++        let sample = path_sample(source,time,index);
++        if let Some(handle) = sample.and_then(|(_,key)| key) { handles.push(handle); }
++        (time*fps, sample.map(|(world,_)| world))
 +    }).collect();
      let breaks = points
          .windows(2)
@@ -538,13 +553,38 @@ diff --git a/crates/app/src/animation_overlay.rs b/crates/app/src/animation_over
                  channel.interpolation == Interpolation::Step
                      && source.path_ancestors.contains(&channel.node)
                      && channel
-@@ -513,7 +649,22 @@
+@@ -513,7 +644,47 @@
          range,
          points,
          breaks,
 -    }
 +        handles,
 +    }
++}
++
++fn path_sample(source: &Source, time: f64, index: Option<usize>) -> Option<(Vec3,Option<PathHandle>)> {
++    let pose = poseforge_core::evaluate_base(&source.project,Some(0),time,&BTreeMap::new()).ok()?;
++    let global = pose.global.get(&source.selected)?;
++    let world = global.w_axis.truncate();
++    if !world.is_finite() { return None; }
++    let handle = index.filter(|_| !source.selected_locked).and_then(|index| {
++        let inverse_frame = pose.local.get(&source.selected)?.matrix() * global.inverse();
++        let influence = key_influence(source,index);
++        (inverse_frame.is_finite() && influence.is_finite() && influence.abs()>1e-6)
++            .then_some(PathHandle { index,time,world,inverse_frame,influence })
++    });
++    Some((world,handle))
++}
++
++// A timeline-selected subframe remains reachable even between the bounded preview samples.
++fn focused_key(source: &Source, path: &PathSamples, time: f64) -> Option<PathHandle> {
++    if source.selected_locked || path.handles.len() < MAX_PATH_SAMPLES-2 { return None; }
++    let frame = time * f64::from(source.project.fps);
++    if frame < f64::from(path.range[0]) || frame > f64::from(path.range[1])
++        || path.handles.iter().any(|h| h.time == time) { return None; }
++    let channel = source.project.clips[0].channels.iter().find(|c| c.node == source.selected && c.property == Property::Translation)?;
++    let index = channel.keys.binary_search_by(|k| k.time.total_cmp(&time)).ok()?;
++    path_sample(source,time,Some(index))?.1
 +}
 +
 +// Linear and additive translation layers determine how far a base key moves in the final pose.
@@ -562,6 +602,52 @@ diff --git a/crates/app/src/animation_overlay.rs b/crates/app/src/animation_over
  }
  fn sample_ghost(source: &Source, frame: u32) -> GhostPose {
      let Ok(evaluated) = source
+@@ -927,6 +1098,45 @@
+     }
+ 
+     #[test]
++    fn constrained_motion_handles_use_the_same_curve_frame_as_the_viewport() {
++        let mut path = Node::new(1,"Path");
++        path.curve = Some(poseforge_core::CurvePreset::Arc.curve());
++        path.transform.scale = Vec3::new(2.,0.8,1.);
++        let mut mover=Node::new(2,"Mover");
++        mover.curve_binding=Some(poseforge_core::CurveBinding {curve:1, position:0.2, speed:0.2, ..Default::default()});
++        let mut clip=Clip::new("Move",2.);
++        clip.channels.push(Channel {node:2,property:Property::Translation,interpolation:Interpolation::Linear,
++            keys:vec![Keyframe::new(0.,vec![0.;3]),Keyframe::new(1.375,vec![0.4,0.2,-0.1])]});
++        let p=Project{fps:24,duration:2.,nodes:vec![path,mover],clips:vec![clip],..Default::default()};
++        let source=prepare(&p,Some(0),Some(2),None,false).unwrap().into_source();
++        let samples=sample_path(&source,[0,48]);
++        let key=samples.handles.iter().find(|h| h.time==1.375).unwrap();
++        let world=poseforge_core::evaluate_base(&p,Some(0),1.375,&Default::default()).unwrap().global[&2];
++        assert!(key.world.abs_diff_eq(world.w_axis.truncate(),1e-5));
++        let offset=Vec3::new(-0.2,0.6,0.3);
++        let mut edited=p.clone();
++        let original=Vec3::from_slice(&edited.clips[0].channels[0].keys[1].value);
++        edited.clips[0].channels[0].keys[1].value=(original+key.inverse_frame.transform_vector3(offset)).to_array().to_vec();
++        let pose=poseforge_core::evaluate_base(&edited,Some(0),1.375,&Default::default()).unwrap();
++        assert!(pose.global[&2].w_axis.truncate().abs_diff_eq(key.world+offset,1e-4));
++    }
++
++    #[test]
++    fn a_dense_path_keeps_the_exact_timeline_key_editable_between_sampled_keys() {
++        let mut clip=Clip::new("Dense",2.);
++        let keys=(0..1001).map(|i| Keyframe::new(f64::from(i)/500.,vec![i as f32*0.001,0.,0.])).collect();
++        clip.channels.push(Channel{node:1,property:Property::Translation,interpolation:Interpolation::Linear,keys});
++        let p=Project{nodes:vec![Node::new(1,"Point")],fps:24,duration:2.,clips:vec![clip],..Default::default()};
++        let source=prepare(&p,Some(0),Some(1),None,false).unwrap().into_source();
++        let path=sample_path(&source,[0,48]);
++        assert!(path.points.len()<=MAX_PATH_SAMPLES);
++        assert!(path.handles.iter().all(|h| h.index!=1));
++        let focused=focused_key(&source,&path,0.002).unwrap();
++        assert_eq!(focused.index,1);
++        assert!(focused.world.abs_diff_eq(Vec3::new(0.001,0.,0.),1e-6));
++    }
++
++    #[test]
+     fn hidden_branches_and_inherited_locks_match_editor_semantics() {
+         let mut project = fixture();
+         project.nodes[2].visible = false;
 diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
 --- a/crates/app/src/app.rs
 +++ b/crates/app/src/app.rs
@@ -637,6 +723,24 @@ diff --git a/crates/app/src/curve_controls.rs b/crates/app/src/curve_controls.rs
      pub active_curve_modifier: Option<(u64,u64)>,
      pub drawing: bool,
      pub edit_points: bool,
+@@ -424,7 +425,7 @@
+             }
+             u.quiet_button([left, row, width, 28.], "Убрать геометрию", Action::Curve(C::RemoveGeometry), false);
+         } else {
+-            u.quiet_icon_button([left, row, width, 32.], "Добавить геометрию", Action::Curve(C::AddGeometry), false, Icon::Grid);
++            u.quiet_icon_button([left, row, width, 32.], "Добавить геометрию", Action::Curve(C::AddGeometry), false, Icon::CurveGeometry);
+         }
+         clip_scrolled(u, start, [x + 8., y + 40., w - 16., h - 84.], scroll);
+         u.set_cursor(self.mouse);
+@@ -477,7 +478,7 @@
+             u.quiet_button([x, tail, w, 28.], "Убрать геометрию", Action::Curve(C::RemoveGeometry), false);
+             u.icon_button([x, tail + 40., w, 30.], "Преобразовать в меш", Action::Curve(C::Convert), false, Icon::Grid);
+         } else {
+-            u.icon_button([x,858.+shift,w,32.],"Добавить геометрию",Action::Curve(C::AddGeometry),false,Icon::Grid);
++            u.icon_button([x,858.+shift,w,32.],"Добавить геометрию",Action::Curve(C::AddGeometry),false,Icon::CurveGeometry);
+             if c.has_mesh_output() { u.icon_button([x,898.+shift,w,30.],"Преобразовать в меш",Action::Curve(C::Convert),false,Icon::Object); }
+         }
+     }
 diff --git a/crates/app/src/curve_tools.rs b/crates/app/src/curve_tools.rs
 --- a/crates/app/src/curve_tools.rs
 +++ b/crates/app/src/curve_tools.rs
@@ -683,7 +787,29 @@ diff --git a/crates/app/src/curve_tools.rs b/crates/app/src/curve_tools.rs
                  |C::ModifierCopy(o,id)|C::ModifierApply(o,id)|C::ModifierField(o,id,_)|C::ModifierGrip(o,id)=>(o,id),_=>return false,
          };
          let Some((_,source))=self.selected_curve().filter(|(o,_)|*o==owner) else{return true;};
-@@ -125,6 +136,7 @@
+@@ -120,11 +131,29 @@
+             self.change_curve_modifier(owner,id,matches!(a,C::ModifierRemove(..)));
+             return true;
+         }
++        let index = source.modifiers.iter().position(|m| m.id == id);
++        if let Some(index) = index {
++            match a {
++                C::ModifierRow(..) => { self.curves.active_curve_modifier = Some((owner,id)); return true; }
++                C::ModifierExpand(..) => {
++                    self.curves.active_curve_modifier = Some((owner,id));
++                    if !self.curves.expanded_modifiers.remove(&(owner,id)) {
++                        self.curves.expanded_modifiers.insert((owner,id));
++                    }
++                    self.reveal_curve_modifier(owner,id);
++                    return true;
++                }
++                C::ModifierGrip(..)=>{self.drag=Some(Drag::Curve(super::curve_controls::CurveDrag::Modifier{owner,row:id,start:self.mouse}));self.drag_button=Some(MouseButton::Left);return true;}
++                C::ModifierField(_,_,field)=>{if let Some(value)=source.modifiers[index].fields().into_iter().find(|f|f.0==field){self.input(Action::Curve(a),ui::number_caption(value.2 as f64));}return true;}
++                _ => {}
++            }
++        }
+         let mut c=source.clone();
+         if let C::AddModifier(_,kind)=a {
              match c.add_curve_modifier(kind) {
                  Ok(new)=>{
                      if self.save_curve_stack(owner,c) {
@@ -691,24 +817,18 @@ diff --git a/crates/app/src/curve_tools.rs b/crates/app/src/curve_tools.rs
                          self.curves.active_curve_modifier=Some((owner,new));
                          self.scene_tools.material_expanded.insert(owner);
                          self.scene_tools.closed_branches.remove(&(owner,ui::SceneBranch::SplineModifiers));
-@@ -137,19 +149,42 @@
+@@ -135,24 +164,35 @@
+             }
+             return true;
          }
-         let Some(index)=c.modifiers.iter().position(|m|m.id==id) else{return true;};
+-        let Some(index)=c.modifiers.iter().position(|m|m.id==id) else{return true;};
++        let Some(index) = index else { return true; };
          let m=&mut c.modifiers[index];
 +        let mut copied = None;
          match a {
 -            C::ModifierRow(..)=>{self.curves.active_curve_modifier=(self.curves.active_curve_modifier!=Some((owner,id))).then_some((owner,id));self.reveal_curve_modifier(owner,id);return true;}
-+            C::ModifierRow(..) => { self.curves.active_curve_modifier = Some((owner,id)); return true; }
-+            C::ModifierExpand(..) => {
-+                self.curves.active_curve_modifier = Some((owner,id));
-+                if !self.curves.expanded_modifiers.remove(&(owner,id)) {
-+                    self.curves.expanded_modifiers.insert((owner,id));
-+                }
-+                self.reveal_curve_modifier(owner,id);
-+                return true;
-+            }
-             C::ModifierGrip(..)=>{self.drag=Some(Drag::Curve(super::curve_controls::CurveDrag::Modifier{owner,row:id,start:self.mouse}));self.drag_button=Some(MouseButton::Left);return true;}
-             C::ModifierField(_,_,field)=>{if let Some(value)=m.fields().into_iter().find(|f|f.0==field){self.input(Action::Curve(a),ui::number_caption(value.2 as f64));}return true;}
+-            C::ModifierGrip(..)=>{self.drag=Some(Drag::Curve(super::curve_controls::CurveDrag::Modifier{owner,row:id,start:self.mouse}));self.drag_button=Some(MouseButton::Left);return true;}
+-            C::ModifierField(_,_,field)=>{if let Some(value)=m.fields().into_iter().find(|f|f.0==field){self.input(Action::Curve(a),ui::number_caption(value.2 as f64));}return true;}
              C::ModifierReset(..)=>*m=CurveModifier {enabled:m.enabled,..CurveModifier::new(id,m.kind)},
              C::ModifierCopy(..)=>{
                  let mut copy=m.clone();
@@ -719,6 +839,9 @@ diff --git a/crates/app/src/curve_tools.rs b/crates/app/src/curve_tools.rs
              _=>return true,
          }
          if self.save_curve_stack(owner,c) {
+-            if let Some((o,row))=self.curves.active_curve_modifier.filter(|(o,_)| *o==owner) {
+-                self.reveal_curve_modifier(o,row);
+-            }
 +            if let Some(new) = copied {
 +                if self.curves.expanded_modifiers.contains(&(owner,id)) {
 +                    self.curves.expanded_modifiers.insert((owner,new));
@@ -733,10 +856,12 @@ diff --git a/crates/app/src/curve_tools.rs b/crates/app/src/curve_tools.rs
 +                }
 +                if remaining.is_empty() { self.curves.modifier_query = None; self.procedural.scroll = 0.; }
 +            }
-             if let Some((o,row))=self.curves.active_curve_modifier.filter(|(o,_)| *o==owner) {
-                 self.reveal_curve_modifier(o,row);
-             }
-@@ -160,6 +195,7 @@
++            if let Some(row) = copied { self.reveal_curve_modifier(owner,row); }
++            else { self.procedural.scroll = self.procedural.scroll.min(self.modifier_scroll_max()); }
+         }
+         true
+     }
+@@ -160,6 +200,7 @@
          let enabled=self.modifier_editable(id);let p=u.palette();
          if enabled && c.modifiers.len()<16 {u.quiet_button([x,y,w,26.],"+ Добавить модификатор",Action::DropdownOpen(DropdownKind::CurveModifierAdd(id)),false);}
          else {u.disabled_button([x,y,w,26.],"+ Добавить модификатор");}
@@ -744,7 +869,7 @@ diff --git a/crates/app/src/curve_tools.rs b/crates/app/src/curve_tools.rs
          let top=y+32.;
          let (page,maximum)=self.curve_stack_size(id,c);
          let offset=self.procedural.scroll.clamp(0.,maximum);
-@@ -175,16 +211,17 @@
+@@ -175,16 +216,17 @@
          let mut found=false;
          for m in c.modifiers.iter().filter(|m| self.curve_modifier_matches(m,&query)) {
              found=true;
@@ -764,7 +889,7 @@ diff --git a/crates/app/src/curve_tools.rs b/crates/app/src/curve_tools.rs
              modifier_icon(m.kind).draw(u,[x+32.,y+6.,16.,16.],p.muted);
              let title=if w>=310. {m.kind.label()} else {match m.kind {
                  K::Wave=>"Волна",K::Smooth=>"Сглаживание",K::Resample=>"Число точек",K::Reverse=>"Направление", K::Mesh=>"Меш", _=>m.kind.label(),
-@@ -210,7 +247,7 @@
+@@ -210,7 +252,7 @@
              y+=height+4.;
          }
          if !found {
@@ -1226,6 +1351,24 @@ diff --git a/crates/app/src/number_defaults.rs b/crates/app/src/number_defaults.
              Action::Construction(ui::ConstructionAction::Field(i))=>cable_controls::field_default(i)?,
              Action::Modifier(ui::ModifierAction::Field(node,id,field)) => self.modifier_number_default(node,id,field)?,
              Action::Optical(ui::OpticalOwner::Light(_),slot,ui::OpticalEdit::Value) => match slot {2=>2.,3=>1.,_=>0.},
+diff --git a/crates/app/src/properties.rs b/crates/app/src/properties.rs
+--- a/crates/app/src/properties.rs
++++ b/crates/app/src/properties.rs
+@@ -268,12 +268,12 @@
+             (Some(3), Icon::Render),
+             (Some(15), Icon::Export),
+             (Some(18), Icon::World),
+-            (Some(7), Icon::Grid),
++            (Some(7), if self.selected_curve().is_some() { Icon::CurveGeometry } else { Icon::Grid }),
+             (Some(11), Icon::Cloth),
+             (Some(6), Icon::Physics),
+             (Some(13), Icon::Fracture),
+             (Some(4), Icon::Fluid),
+-            (Some(8), Icon::Modifiers),
++            (Some(8), if self.selected_curve().is_some() { Icon::CurveModifiers } else { Icon::Modifiers }),
+             (Some(0), object_icon),
+             (Some(1), Icon::Material),
+             (None, Icon::Uv),
 diff --git a/crates/app/src/property_sections.rs b/crates/app/src/property_sections.rs
 --- a/crates/app/src/property_sections.rs
 +++ b/crates/app/src/property_sections.rs

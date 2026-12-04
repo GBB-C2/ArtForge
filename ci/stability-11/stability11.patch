@@ -809,15 +809,6 @@ diff --git a/crates/app/src/locale/translations.rs b/crates/app/src/locale/trans
      ("Duplicate camera effect", ["Kameraeffekt duplizieren", "카메라 효과 복제", "カメラエフェクトを複製", "复制相机效果"]),
      ("Ribbon along curve", ["Band entlang der Kurve", "커브를 따라 리본 생성", "カーブに沿ってリボンを生成", "沿曲线生成带状网格"]),
      ("Ribbon width, m", ["Bandbreite, m", "리본 너비, m", "リボンの幅, m", "条带宽度, m"]),
-@@ -1243,6 +1245,8 @@
-     ("Duplicate IDs: {0}", ["Doppelte IDs: {0}", "중복 ID: {0}", "重複ID: {0}", "复制身份证:{0}"]),
-     ("Duplicate bone name: {0}", ["Doppelte Knochenbezeichnung: {0}", "중복 뼈 이름: {0}", "重複骨名: {0}", "复制骨名:{0}"]),
-     ("Duplicate branch", ["Zweigniederlassung", "중복 지점", "重複ブランチ", "复制分支"]),
-+    ("Drag a diamond to edit the motion path", ["Eine Raute ziehen, um die Bewegungsbahn zu ändern", "마름모를 드래그하여 이동 경로 편집", "ひし形をドラッグしてモーションパスを編集", "拖动菱形以编辑运动路径"]),
-+    ("Edit motion path", ["Bewegungsbahn bearbeiten", "이동 경로 편집", "モーションパスを編集", "编辑运动路径"]),
-     ("Duplicate camera effect", ["Doppelter Kameraeffekt", "Duplicate 사진기 효력", "重複カメラ効果", "复制相机效果"]),
-     ("Duplicate clip", ["Clip duplizieren", "클립 복제", "クリップを複製", "创建剪辑副本"]),
-     ("Duplicate light", ["Licht duplizieren", "라이트를 복제", "ライトを複製", "复制光线"]),
 diff --git a/crates/app/src/localization.rs b/crates/app/src/localization.rs
 --- a/crates/app/src/localization.rs
 +++ b/crates/app/src/localization.rs
@@ -998,12 +989,10 @@ diff --git a/crates/app/src/node_editor.rs b/crates/app/src/node_editor.rs
  use poseforge_core::{MaterialGraph, MaterialNode, MaterialNodeKind, MAX_MATERIAL_NODES};
  use winit::{
      event::MouseButton,
-@@ -44,6 +44,22 @@
-             inspector_scroll: 0.,
-         }
+@@ -46,6 +46,22 @@
      }
-+}
-+
+ }
+ 
 +fn value_control(kind: MaterialNodeKind, field: usize, value: f32) -> Option<(&'static str, SliderRange)> {
 +    use MaterialNodeKind::*;
 +    let (label, lo, hi, step): (_, f64, f64, f64) = match (kind,field) {
@@ -1018,9 +1007,11 @@ diff --git a/crates/app/src/node_editor.rs b/crates/app/src/node_editor.rs
 +        _ => return None,
 +    };
 +    Some((label, SliderRange::new(lo.min(value.into()), hi.max(value.into()), step)))
- }
- 
++}
++
  fn position(graph: &MaterialGraph, id: u32) -> Option<[f32; 2]> {
+     if id == 0 {
+         Some(graph.output_position)
 @@ -218,7 +234,7 @@
              self.status = label.into();
          }
@@ -1062,530 +1053,54 @@ diff --git a/crates/app/src/node_editor.rs b/crates/app/src/node_editor.rs
                  } else if let Some(v) = node.value.get(field) {
                      format!("{v:.5}")
                  } else {
-@@ -476,610 +510,24 @@
-                 self.input(Action::Node(action), value);
-             }
-             NodeAction::MaterialDefault(slot)=>{
--                if let Some((_,value))=self.node_material_field(slot){self.input(Action::Node(action),value);}
--            }
--            NodeAction::Position(axis) => {
--                let Some(p) = self
--                    .node_graph()
--                    .and_then(|g| position(g, self.nodes.selected))
--                else {
--                    return;
--                };
--                if let Some(v) = p.get(axis) {
--                    self.input(Action::Node(action), format!("{v:.2}"));
--                }
--            }
--        }
--    }
--    pub(super) fn node_confirm(&mut self, action: &Action, value: &str) -> Result<bool, String> {
--        let Action::Node(command) = action else {
--            return Ok(false);
--        };
--        let id = self.nodes.selected;
--        let material = self.nodes.material.ok_or("Граф закрыт")?;
--        if self.selected_material_id() != Some(material) || self.material_locked() {
--            return Err("Материал недоступен".into());
--        }
--        if let NodeAction::MaterialDefault(slot)=command{
--            let (field,_)=self.node_material_field(*slot).ok_or("Вход управляется узлом")?;
--            if matches!(field,Action::Studio(_)){return self.studio_confirm(&field,value);}
--            return self.surface_confirm(field,value);
--        }
--        let mut graph = self.node_graph().ok_or("Граф недоступен")?.clone();
--        match *command {
--            NodeAction::Position(axis) => {
--                let target = position_mut(&mut graph, id)
--                    .and_then(|p| p.get_mut(axis))
--                    .ok_or("Узел недоступен")?;
--                *target = super::surfaces::number(value, -10000., 10000.)?;
--            }
--            NodeAction::Value(field) => {
--                let node = graph
--                    .nodes
--                    .iter_mut()
--                    .find(|n| n.id == id)
--                    .ok_or("Узел недоступен")?;
--                if field == 5 && node.kind == MaterialNodeKind::ColorRamp {
--                    let color = super::surfaces::parse_color(value)?;
--                    node.secondary[..3].copy_from_slice(&color);
--                } else if field == 4
--                    && matches!(
--                        node.kind,
--                        MaterialNodeKind::Color | MaterialNodeKind::ColorRamp
--                    )
--                {
--                    let color = super::surfaces::parse_color(value)?;
--                    node.value[..3].copy_from_slice(&color);
--                } else {
--                    let range = match node.kind {
--                        MaterialNodeKind::Color
--                        | MaterialNodeKind::ColorRamp
--                        | MaterialNodeKind::Mix => (0., 1.),
--                        MaterialNodeKind::Coordinates => (-1000., 1000.),
--                        MaterialNodeKind::Bump | MaterialNodeKind::NormalMap => (0., 10.),
--                        MaterialNodeKind::Checker | MaterialNodeKind::Noise => (0.01, 1000.),
--                        _ => (0., 10000.),
-+                if let Some((field,value)) = self.node_material_field(slot) {
-+                    let action = Action::Node(NodeAction::MaterialDefault(slot));
-+                    let material = self.editor.project.material(self.nodes.material.unwrap()).unwrap();
-+                    let numeric = match field {
-+                        Action::SurfaceMaterialNumber(n) => {
-+                            let (lo,hi) = match n { 7 => (1.,3.), 3 => (0.,4.), _ => (0.,1.) };
-+                            Some((super::surfaces::material_number(material,n),lo,hi))
-+                        }
-+                        Action::Studio(_) => Some((material.transmission,0.,1.)),
-+                        _ => None,
+@@ -531,6 +565,9 @@
+                     let color = super::surfaces::parse_color(value)?;
+                     node.value[..3].copy_from_slice(&color);
+                 } else {
++                    if value_control(node.kind, field, 0.).is_none() {
++                        return Err("Параметр недоступен".into());
++                    }
+                     let range = match node.kind {
+                         MaterialNodeKind::Color
+                         | MaterialNodeKind::ColorRamp
+@@ -540,13 +577,19 @@
+                         MaterialNodeKind::Checker | MaterialNodeKind::Noise => (0.01, 1000.),
+                         _ => (0., 10000.),
                      };
 -                    *node.value.get_mut(field).ok_or("Параметр недоступен")? =
 -                        super::surfaces::number(value, range.0, range.1)?;
--                }
--            }
--            _ => return Ok(false),
--        }
--        graph.compile().map_err(|e| e.to_string())?;
--        let result = self.editor.transact("Параметр узла", |p| {
--            p.materials
--                .iter_mut()
--                .find(|m| m.id == material)
--                .unwrap()
--                .graph = Some(graph);
--        });
--        result.map_err(|e| e.to_string())?;
--        Ok(true)
--    }
--    pub(super) fn update_node_drag(&mut self, drag: NodeDrag, p: [f32; 2]) {
--        if self.nodes.material != Some(drag.material) {
--            return;
--        }
--        let zoom = self.nodes.zoom;
--        let next = [
--            (drag.position[0] + (p[0] - drag.start[0]) / zoom).clamp(-10000., 10000.),
--            (drag.position[1] + (p[1] - drag.start[1]) / zoom).clamp(-10000., 10000.),
--        ];
--        if let Some(target) = self.node_graph_mut().and_then(|g| position_mut(g, drag.id)) {
--            *target = next;
--        }
--    }
--    pub(super) fn update_node_pan(&mut self, drag: NodePan, p: [f32; 2]) {
--        self.nodes.pan = [
--            (drag.pan[0] + p[0] - drag.start[0]).clamp(-16000., 16000.),
--            (drag.pan[1] + p[1] - drag.start[1]).clamp(-16000., 16000.),
--        ];
--    }
--    fn node_inspector_scrollbar(&self) -> [f32; 4] {
--        let r = self.node_editor_rect();
--        let c = self.node_canvas();
--        [r[0] + r[2] - 15., c[1], 12., c[3]]
--    }
--    pub(super) fn update_node_scroll(&mut self, start: f32, value: f32, pointer: f32) {
--        let max = self.node_inspector_max_scroll();
--        let track = self.node_inspector_scrollbar()[3];
--        let thumb = (track * track / (track + max)).max(28.).min(track);
--        self.nodes.inspector_scroll =
--            (value + (pointer - start) * max / (track - thumb).max(1.)).clamp(0., max);
--    }
--    pub(super) fn cancel_node_pan(&mut self, drag: &Drag) {
--        if let Drag::NodePan(pan) = drag {
--            self.nodes.pan = pan.pan;
--        } else if let Drag::NodeScroll { value, .. } = drag {
--            self.nodes.inspector_scroll = *value;
--        }
--    }
--    pub(super) fn node_pointer_up(&mut self, button: MouseButton) {
--        if button == MouseButton::Left && self.nodes.connection_press {
--            self.nodes.connection_press = false;
--            if let Some(Action::Node(NodeAction::Input(id, slot))) = self.ui.hit(self.mouse) {
--                self.node_action(NodeAction::Input(id, slot));
--            }
--        }
--    }
--    pub(super) fn node_middle(&mut self, button: MouseButton) -> bool {
--        if !self.nodes_open()
--            || self.dialog.is_some()
--            || self.overwrite.is_some()
--            || self.input.is_some()
--            || button != MouseButton::Middle
--        {
--            return false;
--        }
--        if ui::contains(self.node_canvas(), self.mouse) {
--            self.node_action(NodeAction::Pan);
--            self.drag_button = Some(button);
--            return true;
--        }
--        if ui::contains(self.viewport(), self.mouse) {
--            if self.begin_camera_navigation(false, button) {
--                return true;
--            }
--            self.leave_camera_view();
--            self.drag = Some(Drag::Orbit {
--                start: self.mouse,
--                yaw: self.yaw,
--                pitch: self.pitch,
--            });
--            self.drag_button = Some(button);
--            return true;
--        }
--        true
--    }
--    pub(super) fn node_scroll(&mut self, delta: f32) -> bool {
--        if !self.nodes_open() || self.dialog.is_some() || self.overwrite.is_some() {
--            return false;
--        }
--        if !delta.is_finite() {
--            return true;
--        }
--        if self.drag.is_some() {
--            return true;
--        }
--        if self.nodes.add_menu {
--            if delta.abs() > 0.01 {
--                self.nodes.candidate = (self.nodes.candidate as isize - delta.signum() as isize)
--                    .rem_euclid(MaterialNodeKind::ALL.len() as isize)
--                    as usize;
--            }
--        } else if ui::contains(self.viewport(), self.mouse) {
--            if !self.camera_scroll(delta) {
--                self.leave_camera_view();
--                self.distance = (self.distance * (-delta * 0.1).exp()).clamp(0.1, 1000.);
--            }
--        } else if ui::contains(self.node_canvas(), self.mouse) {
--            let canvas = self.node_canvas();
--            let old = self.nodes.zoom;
--            let next = (old * (delta * 0.12).exp()).clamp(0.5, 1.5);
--            let local = [self.mouse[0] - canvas[0], self.mouse[1] - canvas[1]];
--            self.nodes.pan = [
--                local[0] - (local[0] - self.nodes.pan[0]) * next / old,
--                local[1] - (local[1] - self.nodes.pan[1]) * next / old,
--            ];
--            self.nodes.zoom = next;
--        } else if ui::contains(self.node_editor_rect(), self.mouse) {
--            self.nodes.inspector_scroll = (self.nodes.inspector_scroll - delta * 32.)
--                .clamp(0., self.node_inspector_max_scroll());
--        }
--        true
--    }
--    pub(super) fn node_key(&mut self, key: &Key, ctrl: bool, shift: bool) -> bool {
--        if !self.nodes_open() || self.dialog.is_some() || self.overwrite.is_some() {
--            return false;
--        }
--        if self.nodes.add_menu {
--            match key {
--                Key::Named(NamedKey::ArrowDown) => {
--                    self.nodes.candidate = (self.nodes.candidate + 1) % MaterialNodeKind::ALL.len()
--                }
--                Key::Named(NamedKey::ArrowUp) => {
--                    self.nodes.candidate = (self.nodes.candidate + MaterialNodeKind::ALL.len() - 1)
--                        % MaterialNodeKind::ALL.len()
--                }
--                Key::Named(NamedKey::Enter) => {
--                    self.node_action(NodeAction::Add(self.nodes.candidate))
--                }
--                Key::Named(NamedKey::Escape) => self.nodes.add_menu = false,
--                _ => {}
--            }
--            return true;
--        }
--        match key {
--            Key::Named(NamedKey::Escape) => {
--                if self.drag.is_some() {
--                    self.cancel_drag();
--                } else if self.nodes.source.take().is_none() {
--                    self.node_action(NodeAction::Close);
--                }
--            }
--            Key::Named(NamedKey::Delete) => self.node_action(NodeAction::Delete),
--            Key::Named(NamedKey::Tab) => {
--                if let Some(g) = self.node_graph() {
--                    let ids: Vec<_> = std::iter::once(0)
--                        .chain(g.nodes.iter().map(|n| n.id))
--                        .collect();
--                    let current = ids
--                        .iter()
--                        .position(|n| *n == self.nodes.selected)
--                        .unwrap_or(0);
--                    self.nodes.selected =
--                        ids[(current + if shift { ids.len() - 1 } else { 1 }) % ids.len()];
--                }
--            }
--            Key::Named(
--                direction @ (NamedKey::ArrowLeft
--                | NamedKey::ArrowRight
--                | NamedKey::ArrowUp
--                | NamedKey::ArrowDown),
--            ) => {
--                let id = self.nodes.selected;
--                let step = if shift { 50. } else { 10. };
--                self.edit_graph("Переместить узел", |g| {
--                    if let Some(p) = position_mut(g, id) {
--                        match direction {
--                            NamedKey::ArrowLeft => p[0] -= step,
--                            NamedKey::ArrowRight => p[0] += step,
--                            NamedKey::ArrowUp => p[1] -= step,
--                            _ => p[1] += step,
--                        }
-+                    let label = input_label(&graph,0,slot);
-+                    if let Some((v,lo,hi)) = numeric {
-+                        u.number_field([x,cy,width,25.],label,v.into(),action,SliderRange::new(lo,hi,0.01));
-+                    } else {
-+                        u.fitted_label([x,cy+6.,width*0.52,16.],label,11.,palette.muted);
-+                        u.field([x+width*0.54,cy,width*0.46,25.],&value,action);
-                     }
--                });
--            }
--            Key::Character(ch) => match ch.to_lowercase().as_str() {
--                "z" if ctrl => self.action(if shift { Action::Redo } else { Action::Undo }),
--                "y" if ctrl => self.action(Action::Redo),
--                "s" if ctrl => self.action(Action::Save),
--
--                "d" if ctrl || shift => self.node_action(NodeAction::Duplicate),
--                "n" => self.node_action(NodeAction::AddMenu),
--                "o" => self.node_action(NodeAction::Output(self.nodes.selected)),
--                "f" => self.node_action(NodeAction::ResetView),
--                "1" | "2" | "3" | "4" => {
--                    let slot = ch.parse::<usize>().unwrap() - 1;
--                    let id = self.nodes.selected;
--                    self.node_action(if shift {
--                        NodeAction::Disconnect(id, slot)
--                    } else {
--                        NodeAction::Input(id, slot)
--                    });
--                }
--                _ => {}
--            },
--            _ => {}
--        }
--        self.redraw();
--        true
--    }
--    fn node_inspector_max_scroll(&self) -> f32 {
--        let id = self.nodes.selected;
--        let node = self
--            .node_graph()
--            .and_then(|g| g.nodes.iter().find(|n| n.id == id));
--        let params = node.map_or(0., |n| match n.kind {
--            MaterialNodeKind::Color => 150.,
++                    let target = if field >= 6 { &mut node.secondary[field-6] } else { &mut node.value[field] };
++                    *target = super::surfaces::number(value, range.0, range.1)?;
+                 }
+             }
+             _ => return Ok(false),
+         }
+         graph.compile().map_err(|e| e.to_string())?;
++        // A captured slider already owns an undo snapshot. A compiled graph is safe
++        // to preview directly without snapshotting and validating every scene mesh per pixel.
++        if self.editor.has_active_edit() {
++            *self.node_graph_mut().ok_or("Граф недоступен")? = graph;
++            return Ok(true);
++        }
+         let result = self.editor.transact("Параметр узла", |p| {
+             p.materials
+                 .iter_mut()
+@@ -763,9 +806,10 @@
+             .and_then(|g| g.nodes.iter().find(|n| n.id == id));
+         let params = node.map_or(0., |n| match n.kind {
+             MaterialNodeKind::Color => 150.,
 -            MaterialNodeKind::ColorRamp => 180.,
--            MaterialNodeKind::Coordinates => 120.,
--            MaterialNodeKind::Texture => 90.,
--            _ => 30.,
--        });
--        let inputs = node.map_or(8, |n| n.kind.input_count());
--        (30. + params + 60. + inputs as f32 * 28. + if id == 0 { 0. } else { 36. }
--            - self.node_canvas()[3])
--            .max(0.)
--    }
--    pub(super) fn draw_node_editor(&mut self, u: &mut Ui) {
--        self.nodes_prune();
--        let Some(graph) = self.node_graph().cloned() else {
--            return;
--        };
--        if !self.nodes_open() {
--            return;
--        }
--        let r = self.node_editor_rect();
--        let canvas = self.node_canvas();
--        let palette = u.palette();
--        let zoom = self.nodes.zoom;
--        // Remove covered text and background interaction; keep the top 3D preview visible.
--        u.texts
--            .retain(|t| t.y + t.size * 1.25 < r[1] * u.scale || t.y >= (r[1] + r[3]) * u.scale);
--        u.hits.clear();
--        u.panel_surface(r, palette.panel);
--        u.label(r[0] + 16., r[1] + 15., "Узлы материала", 14., palette.text);
--        u.button(
--            [r[0] + 166., r[1] + 9., 112., 30.],
--            "Добавить ▾",
--            Action::Node(NodeAction::AddMenu),
--            self.nodes.add_menu,
--        );
--        u.checkbox(
--            [r[0] + 292., r[1] + 10., 112., 28.],
--            "Включены",
--            Action::Node(NodeAction::Toggle),
--            graph.enabled,
--        );
--        u.quiet_button(
--            [r[0] + 414., r[1] + 9., 112., 30.],
--            "Центр · F",
--            Action::Node(NodeAction::ResetView),
--            false,
--        );
--        u.quiet_button(
--            [r[0] + r[2] - 104., r[1] + 9., 88., 30.],
--            "Закрыть",
--            Action::Node(NodeAction::Close),
--            false,
--        );
--        let name=self.editor.project.material(self.nodes.material.unwrap()).map_or("",|m|m.name.as_str());
--        let space=r[2]-662.;
--        if space>26. {u.raw_fitted_label([r[0]+538.,r[1]+15.,space,17.],name,12.,palette.text);}
--        u.rect(canvas, palette.bg);
--        u.hits.push(Hit {
--            rect: canvas,
--            action: Action::Node(NodeAction::Pan),
--        });
--        let start = (u.rects.len(), u.texts.len(), u.hits.len());
--        for node in &graph.nodes {
--            for (slot, input) in node.inputs.iter().enumerate() {
--                if let Some(source) = input {
--                    if let (Some(a), Some(b)) = (
--                        self.node_socket(&graph, *source, 0, true),
--                        self.node_socket(&graph, node.id, slot, false),
--                    ) {
--                        wire(u, a, b, socket_color(Some(node.kind),slot,false));
--                    }
--                }
--            }
--        }
--        for (slot, input) in graph.outputs.iter().enumerate() {
--            if let Some(source) = input {
--                if let (Some(a), Some(b)) = (
--                    self.node_socket(&graph, *source, 0, true),
--                    self.node_socket(&graph, 0, slot, false),
--                ) {
--                    wire(u, a, b, socket_color(None,slot,false));
--                }
--            }
--        }
--        if let Some(a) = self
--            .nodes
--            .source
--            .and_then(|id| self.node_socket(&graph, id, 0, true))
--        {
--            wire(u, a, self.mouse, palette.warn);
--        }
--        for id in std::iter::once(0).chain(graph.nodes.iter().map(|n| n.id)) {
--            let node = graph.nodes.iter().find(|n| n.id == id);
--            let inputs = node.map_or(8, |n| n.kind.input_count());
--            let p = self.node_screen(position(&graph, id).unwrap());
--            let height = (80. + inputs.saturating_sub(1) as f32 * 28.) * zoom;
--            let card = [p[0], p[1], 168. * zoom, height];
--            let selected = id == self.nodes.selected;
--            u.outlined_surface(
--                card,
--                palette.panel,
--                if selected {
--                    palette.accent
--                } else {
--                    palette.border
--                },
--            );
--            u.hits.push(Hit {
--                rect: card,
--                action: Action::Node(NodeAction::Select(id)),
--            });
--            u.surface(
--                [p[0] + 1., p[1] + 1., 168. * zoom - 2., 28. * zoom],
--                if selected {
--                    palette.selection
--                } else {
--                    palette.elevated
--                },
--            );
--            let title = node.map_or("Поверхность PBR".to_string(), |n| {
--                format!("{} · {}", n.id, u.language.text(n.kind.label()))
--            });
--            u.fitted_label(
--                [p[0] + 9. * zoom, p[1] + 7. * zoom, 148. * zoom, 17. * zoom],
--                &title,
--                12. * zoom,
--                palette.text,
--            );
--            u.hits.push(Hit {
--                rect: [p[0], p[1], 168. * zoom, 28. * zoom],
--                action: Action::Node(NodeAction::Move(id)),
--            });
--            for slot in 0..inputs {
--                let point = self.node_socket(&graph, id, slot, false).unwrap();
--                let linked = if id == 0 {
--                    graph.outputs[slot].is_some()
--                } else {
--                    node.unwrap().inputs[slot].is_some()
--                };
--                let ink=socket_color(node.map(|n|n.kind),slot,false);
--                u.rounded_rect([point[0]-5.,point[1]-5.,10.,10.],ink,5.);
--                if !linked {u.rounded_rect([point[0]-3.,point[1]-3.,6.,6.],palette.panel,3.);}
--                u.hits.push(Hit {
--                    rect: [point[0] - 9., point[1] - 11., 24., 22.],
--                    action: Action::Node(NodeAction::Input(id, slot)),
--                });
--                u.fitted_label(
--                    [
--                        point[0] + 14. * zoom,
--                        point[1] - 7. * zoom,
--                        120. * zoom,
--                        15. * zoom,
--                    ],
--                    input_label(&graph, id, slot),
--                    11. * zoom,
--                    palette.text,
--                );
--            }
--            if id != 0 {
--                let point = self.node_socket(&graph, id, 0, true).unwrap();
--                let ink=if self.nodes.source==Some(id) {palette.warn} else {socket_color(node.map(|n|n.kind),0,true)};
--                u.rounded_rect([point[0]-5.,point[1]-5.,10.,10.],ink,5.);
--                u.hits.push(Hit {
--                    rect: [point[0] - 14., point[1] - 11., 24., 22.],
--                    action: Action::Node(NodeAction::Output(id)),
--                });
--                if inputs == 0 {
--                    let n = node.unwrap();
--                    let value = match n.kind {
--                        MaterialNodeKind::Color => {
--                            super::surfaces::color_hex([n.value[0], n.value[1], n.value[2]])
--                        }
--                        MaterialNodeKind::Texture => "Карта цвета материала".into(),
--                        _ => format!("{:.3}", n.value[0]),
--                    };
--                    u.fitted_label(
--                        [
--                            p[0] + 10. * zoom,
--                            p[1] + 45. * zoom,
--                            135. * zoom,
--                            16. * zoom,
--                        ],
--                        &value,
--                        11. * zoom,
--                        palette.muted,
--                    );
--                }
--            }
--        }
--        clip_scrolled(u, start, canvas, 0.);
--        // The renderer batches text after surfaces: trim node labels horizontally too.
--        let mut labels = u.texts.split_off(start.1);
--        labels.retain_mut(|text| {
--            if text.x < canvas[0] * u.scale {
--                return false;
--            }
--            let available = (canvas[0] + canvas[2]) * u.scale - text.x;
--            text.text = ui::fit_button_label(&text.text, available.max(0.), text.size);
--            available > text.size
--        });
--        u.texts.extend(labels);
--        let inspector_start = (u.rects.len(), u.texts.len(), u.hits.len());
--        let x = canvas[0] + canvas[2] + 16.;
--        let width = r[0] + r[2] - x - 22.;
--        let y = canvas[1];
--        let id = self.nodes.selected;
--        u.fitted_label(
--            [x, y, width, 20.],
--            &if id == 0 {
--                "Поверхность PBR".into()
--            } else {
--                format!("Узел {id}")
--            },
--            13.,
--            palette.text,
--        );
--        let mut cy = y + 30.;
--        if let Some(node) = graph.nodes.iter().find(|n| n.id == id) {
++            MaterialNodeKind::ColorRamp => 340.,
+             MaterialNodeKind::Coordinates => 120.,
+             MaterialNodeKind::Texture => 90.,
++            MaterialNodeKind::Invert | MaterialNodeKind::Luminance => 0.,
+             _ => 30.,
+         });
+         let inputs = node.map_or(8, |n| n.kind.input_count());
+@@ -980,55 +1024,25 @@
+         );
+         let mut cy = y + 30.;
+         if let Some(node) = graph.nodes.iter().find(|n| n.id == id) {
 -            let fields = match node.kind {
 -                MaterialNodeKind::Color
 -                | MaterialNodeKind::ColorRamp
@@ -1603,7 +1118,19 @@ diff --git a/crates/app/src/node_editor.rs b/crates/app/src/node_editor.rs
 -                        MaterialNodeKind::Multiply | MaterialNodeKind::Add | MaterialNodeKind::Screen => "B без связи",
 -                        MaterialNodeKind::Bump | MaterialNodeKind::NormalMap => "Сила",
 -                        _ => "Значение",
--                    }
++            for second in [false, true] {
++                if second && node.kind != MaterialNodeKind::ColorRamp { break; }
++                if node.kind == MaterialNodeKind::ColorRamp {
++                    u.label(x,cy+2.,if second { "Цвет B" } else { "Цвет A" },11.,palette.muted);
++                    cy += 20.;
++                }
++                let color = if second {node.secondary} else {node.value};
++                for (axis, value) in color.into_iter().enumerate() {
++                    let field = if second { axis+6 } else { axis };
++                    if let Some((label,range)) = value_control(node.kind,field,value) {
++                        u.number_field([x,cy,width,26.],label,value.into(),Action::Node(NodeAction::Value(field)),range);
++                        cy += 30.;
+                     }
 -                };
 -                u.label(x, cy + 6., label, 11., palette.muted);
 -                u.field(
@@ -1635,57 +1162,56 @@ diff --git a/crates/app/src/node_editor.rs b/crates/app/src/node_editor.rs
 -                    Action::Node(NodeAction::Value(5)),
 -                );
 -                cy += 30.;
--            }
--            if node.kind == MaterialNodeKind::Texture {
--                let name = node
--                    .texture
--                    .and_then(|id| self.editor.project.textures.iter().find(|t| t.id == id))
--                    .map_or("Карта материала", |t| t.name.as_str());
--                u.button(
--                    [x, cy, width, 28.],
--                    name,
--                    Action::Node(NodeAction::NextImage),
--                    false,
--                );
--                cy += 30.;
--                u.button(
--                    [x, cy, width, 28.],
--                    "Загрузить изображение…",
--                    Action::Node(NodeAction::LoadImage),
--                    false,
--                );
--                cy += 30.;
--                u.checkbox(
--                    [x, cy, width, 28.],
--                    "Данные · Linear",
--                    Action::Node(NodeAction::ImageData),
--                    node.data_texture,
--                );
--                cy += 30.;
--            }
--        }
--        if let Some(pos) = position(&graph, id) {
--            for (axis, label) in ["X", "Y"].into_iter().enumerate() {
++                }
++                if matches!(node.kind, MaterialNodeKind::Color | MaterialNodeKind::ColorRamp) {
++                    u.field([x,cy,width,26.], &super::surfaces::color_hex([color[0],color[1],color[2]]),
++                        Action::Node(NodeAction::Value(if second {5} else {4})));
++                    cy += 30.;
++                }
+             }
+             if node.kind == MaterialNodeKind::Texture {
+                 let name = node
+@@ -1060,12 +1074,9 @@
+         }
+         if let Some(pos) = position(&graph, id) {
+             for (axis, label) in ["X", "Y"].into_iter().enumerate() {
 -                u.label(x, cy + 6., label, 11., palette.muted);
 -                u.field(
 -                    [x + 78., cy, width - 78., 26.],
 -                    &format!("{:.1}", pos[axis]),
 -                    Action::Node(NodeAction::Position(axis)),
 -                );
--                cy += 30.;
--            }
--        }
--        let inputs = if id == 0 {
--            graph.outputs.as_slice()
--        } else {
--            let n = graph.nodes.iter().find(|n| n.id == id).unwrap();
--            &n.inputs[..n.kind.input_count()]
--        };
--        for (slot, input) in inputs.iter().enumerate() {
--            if id==0 {
++                let value = f64::from(pos[axis]);
++                u.number_field([x, cy, width, 26.], label, value, Action::Node(NodeAction::Position(axis)),
++                    SliderRange::new((-1000f64).min(value), 1000f64.max(value), 1.));
+                 cy += 30.;
+             }
+         }
+@@ -1077,9 +1088,24 @@
+         };
+         for (slot, input) in inputs.iter().enumerate() {
+             if id==0 {
 -                if let Some((_,value))=self.node_material_field(slot) {
 -                    u.fitted_label([x,cy+6.,width*0.52,16.],input_label(&graph,0,slot),11.,palette.muted);
 -                    u.field([x+width*0.54,cy,width*0.46,25.],&value,Action::Node(NodeAction::MaterialDefault(slot)));
++                if let Some((field,value)) = self.node_material_field(slot) {
++                    let action = Action::Node(NodeAction::MaterialDefault(slot));
++                    let material = self.editor.project.material(self.nodes.material.unwrap()).unwrap();
++                    let numeric = match field {
++                        Action::SurfaceMaterialNumber(n) => {
++                            let (lo,hi) = match n { 7 => (1.,3.), 3 => (-16.,16.), _ => (0.,1.) };
++                            Some((super::surfaces::material_number(material,n),lo,hi))
++                        }
++                        Action::Studio(_) => Some((material.transmission,0.,1.)),
++                        _ => None,
++                    };
++                    let label = input_label(&graph,0,slot);
++                    if let Some((v,lo,hi)) = numeric {
++                        u.number_field([x,cy,width,25.],label,v.into(),action,SliderRange::new(lo,hi,0.01));
++                    } else {
++                        u.fitted_label([x,cy+6.,width*0.52,16.],label,11.,palette.muted);
++                        u.field([x+width*0.54,cy,width*0.46,25.],&value,action);
++                    }
                      cy+=28.;continue;
                  }
              }

@@ -787,7 +787,7 @@ diff --git a/crates/app/src/curve_tools.rs b/crates/app/src/curve_tools.rs
                  |C::ModifierCopy(o,id)|C::ModifierApply(o,id)|C::ModifierField(o,id,_)|C::ModifierGrip(o,id)=>(o,id),_=>return false,
          };
          let Some((_,source))=self.selected_curve().filter(|(o,_)|*o==owner) else{return true;};
-@@ -120,11 +131,29 @@
+@@ -120,14 +131,31 @@
              self.change_curve_modifier(owner,id,matches!(a,C::ModifierRemove(..)));
              return true;
          }
@@ -815,9 +815,13 @@ diff --git a/crates/app/src/curve_tools.rs b/crates/app/src/curve_tools.rs
                      if self.save_curve_stack(owner,c) {
 +                        self.curves.expanded_modifiers.insert((owner,new));
                          self.curves.active_curve_modifier=Some((owner,new));
-                         self.scene_tools.material_expanded.insert(owner);
-                         self.scene_tools.closed_branches.remove(&(owner,ui::SceneBranch::SplineModifiers));
-@@ -135,24 +164,35 @@
+-                        self.scene_tools.material_expanded.insert(owner);
+-                        self.scene_tools.closed_branches.remove(&(owner,ui::SceneBranch::SplineModifiers));
++                        if !self.collapsed.contains(&owner) { self.scene_tools.material_expanded.insert(owner); }
+                         self.reveal_curve_modifier(owner,new);
+                     }
+                 }
+@@ -135,24 +163,35 @@
              }
              return true;
          }
@@ -861,7 +865,7 @@ diff --git a/crates/app/src/curve_tools.rs b/crates/app/src/curve_tools.rs
          }
          true
      }
-@@ -160,6 +200,7 @@
+@@ -160,6 +199,7 @@
          let enabled=self.modifier_editable(id);let p=u.palette();
          if enabled && c.modifiers.len()<16 {u.quiet_button([x,y,w,26.],"+ Добавить модификатор",Action::DropdownOpen(DropdownKind::CurveModifierAdd(id)),false);}
          else {u.disabled_button([x,y,w,26.],"+ Добавить модификатор");}
@@ -869,7 +873,7 @@ diff --git a/crates/app/src/curve_tools.rs b/crates/app/src/curve_tools.rs
          let top=y+32.;
          let (page,maximum)=self.curve_stack_size(id,c);
          let offset=self.procedural.scroll.clamp(0.,maximum);
-@@ -175,16 +216,17 @@
+@@ -175,16 +215,17 @@
          let mut found=false;
          for m in c.modifiers.iter().filter(|m| self.curve_modifier_matches(m,&query)) {
              found=true;
@@ -889,7 +893,7 @@ diff --git a/crates/app/src/curve_tools.rs b/crates/app/src/curve_tools.rs
              modifier_icon(m.kind).draw(u,[x+32.,y+6.,16.,16.],p.muted);
              let title=if w>=310. {m.kind.label()} else {match m.kind {
                  K::Wave=>"Волна",K::Smooth=>"Сглаживание",K::Resample=>"Число точек",K::Reverse=>"Направление", K::Mesh=>"Меш", _=>m.kind.label(),
-@@ -210,7 +252,7 @@
+@@ -210,7 +251,7 @@
              y+=height+4.;
          }
          if !found {
@@ -1015,7 +1019,21 @@ diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_contr
      fn modifier_click(&mut self,node:u64,id:u64) {
          let list:Vec<_>=self.editor.project.node(node).into_iter().flat_map(|n|&n.modifiers).map(|m|m.id).collect();
          let Some(end)=list.iter().position(|x|*x==id) else{return;};
-@@ -442,18 +454,13 @@
+@@ -432,9 +444,10 @@
+             return;
+         }
+         if let Some(folder)=self.editor.project.node(node).and_then(|n|n.modifier_folder) {
+-            if self.selected_modifier_folder()!=Some(folder) { self.action(Action::SceneTool(ui::SceneTool::CollectionSelect(folder))); }
+-            self.reveal_collection(folder);
+-            self.collapsed.remove(&folder);
++            if self.selected_modifier_folder() != Some(folder) {
++                self.action(Action::SceneTool(ui::SceneTool::CollectionSelect(folder)));
++                self.reveal_collection(folder);
++            }
+         } else {
+             if self.modifier_context_owner() != Some(node) { self.action(Action::Select(node)); }
+             self.editor.selected = Some(node);
+@@ -442,18 +455,14 @@
          }
          if self.editor.project.node(node).is_some_and(|n|n.curve.is_some()) {
              self.curves.geometry_modifiers=Some(node);
@@ -1031,10 +1049,11 @@ diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_contr
 -        self.scene_tools.material_expanded.insert(node);
 -        self.scene_tools.closed_branches.remove(&(node,ui::SceneBranch::Modifiers));
 -        self.collapsed.remove(&node);
++        if !self.collapsed.contains(&node) { self.scene_tools.material_expanded.insert(node); }
          self.set_properties_tab(8);
          self.preferences.right_panel = true;
          self.inspector_scroll = 0.;
-@@ -478,7 +485,7 @@
+@@ -478,7 +487,7 @@
              if let Some(folder)=self.selected_modifier_folder() {
                  if !self.folder_modifiers_editable(folder) {return;}
                  let r=self.editor.add_folder_modifier(folder,kind);
@@ -1043,7 +1062,7 @@ diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_contr
                  return;
              }
          }
-@@ -516,6 +523,7 @@
+@@ -516,6 +525,7 @@
                  let region=if capture {match self.array_elements(node){Ok(v)=>Some(v),Err(e)=>{self.status=e.to_string();return;}}} else {None};
                  let result = self.editor.add_modifier_with_selection(node,kind,region);
                  if let Some(id) = self.result(result) {
@@ -1051,7 +1070,7 @@ diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_contr
                      self.select_modifier(node, id);
                  }
              }
-@@ -545,9 +553,10 @@
+@@ -545,9 +555,10 @@
              }
              M::Duplicate(_, id) => {
                  let ids = self.modifier_targets_for_action(node, id);
@@ -1063,7 +1082,7 @@ diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_contr
                  }
              }
              M::Apply(_) => {
-@@ -940,7 +949,7 @@
+@@ -940,7 +951,7 @@
              return 219. + 76. * count as f32;
          }
          let curve_selector=if let Some((id,c))=self.selected_curve().filter(|(id,_)|self.modifier_context_owner()==Some(*id)) {
@@ -1072,7 +1091,7 @@ diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_contr
              31.
          } else {0.};
          let top = 219. + curve_selector + if self.authoring.editing.is_some() { 74. } else { 0. };
-@@ -968,7 +977,7 @@
+@@ -968,7 +979,7 @@
          if let Some(c)=node.curve.as_ref() {
              if c.has_mesh_output() {
                  let half=(w-4.)*0.5;
@@ -1084,7 +1103,7 @@ diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_contr
 diff --git a/crates/app/src/modifier_controls_tests.rs b/crates/app/src/modifier_controls_tests.rs
 --- a/crates/app/src/modifier_controls_tests.rs
 +++ b/crates/app/src/modifier_controls_tests.rs
-@@ -908,3 +908,18 @@
+@@ -908,3 +908,23 @@
      assert!(a.editor.project.folder_modifier_node(101).is_some());
      assert!(a.editor.undo());assert_eq!(a.editor.project,before);
  }
@@ -1094,6 +1113,8 @@ diff --git a/crates/app/src/modifier_controls_tests.rs b/crates/app/src/modifier
 +    let mut a=app();
 +    let row=add(&mut a,K::Bevel);
 +    a.modifier_action(M::Expand(1,row));
++    a.action(Action::SceneExpand(1));
++    a.scene_tools.closed_branches.insert((1,ui::SceneBranch::Modifiers));
 +    a.modifier_action(M::Select(1,row));
 +    a.apply_field_value(Action::Modifier(M::Field(1,row,1)),"0.07").unwrap();
 +    a.modifier_action(M::Toggle(1,row));
@@ -1102,6 +1123,9 @@ diff --git a/crates/app/src/modifier_controls_tests.rs b/crates/app/src/modifier
 +    assert_ne!(copy,row);
 +    assert!(!a.procedural.expanded.contains(&(1,row)));
 +    assert!(!a.procedural.expanded.contains(&(1,copy)));
++    assert!(a.collapsed.contains(&1));
++    assert!(!a.scene_tools.material_expanded.contains(&1));
++    assert!(a.scene_tools.closed_branches.contains(&(1,ui::SceneBranch::Modifiers)));
 +}
 diff --git a/crates/app/src/node_editor.rs b/crates/app/src/node_editor.rs
 --- a/crates/app/src/node_editor.rs

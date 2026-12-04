@@ -1,0 +1,1609 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,4 +1,11 @@
+ # 3D Artwork — изменения
++
++## 0.48.3 · Stability 8
++
++- При переключении между ломаной и плавной кривой контур, поверхность и траектория привязанных объектов сохраняют форму до первой правки точек, замыкания или детализации. Выбранный режим сохраняется в проекте.
++- В списке модификаторов кривой появились поиск и прокрутка. В дереве сцены глаз отключает действие строки, крестик удаляет её с возможностью отмены.
++- Добавлены смещение по локальной оси Z, проекция на плоскость XY, масштаб от центра габаритов и трубчатый меш вдоль кривой с регулируемым радиусом и числом сторон.
++- Координаты выбранной опоры или ручки показаны над списком. В списке точек работает поиск. Аналогичный выбор доступен для опор, начала и конца кабеля.
+ 
+ ## 0.48.3 · Stability 7
+ 
+diff --git a/START_HERE_RU.md b/START_HERE_RU.md
+--- a/START_HERE_RU.md
++++ b/START_HERE_RU.md
+@@ -23,7 +23,7 @@
+ 
+ Запустите **BUILD_WINDOWS.cmd** в распакованной папке. Понадобятся Rust 1.99.1, MSVC с Windows SDK и графический драйвер. Скрипт выполняет тесты Rust, проверяет шейдеры, открывает пример проекта и выполняет самопроверку. Затем программа рендерит пробный кадр 128 × 96 на встроенном или дискретном GPU.
+ 
+-После успешной проверки в `dist` появится `3D-Artwork-0.48.3-Stability-7-Windows-x64.zip`. Внутри находятся `3DArtWork.exe`, контрольная сумма, `BUILD.txt`, пробный кадр и журнал с названием адаптера. При ошибке сборка останавливается и сообщает, какая проверка прервала выпуск. Для выборочного запуска доступны параметры `-Verify` и `-GpuCheck` у `scripts/build-release.ps1`.
++После успешной проверки в `dist` появится `3D-Artwork-0.48.3-Stability-8-Windows-x64.zip`. Внутри находятся `3DArtWork.exe`, контрольная сумма, `BUILD.txt`, пробный кадр и журнал с названием адаптера. При ошибке сборка останавливается и сообщает, какая проверка прервала выпуск. Для выборочного запуска доступны параметры `-Verify` и `-GpuCheck` у `scripts/build-release.ps1`.
+ 
+ ## Первые шаги
+ 
+diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
+--- a/crates/app/src/app.rs
++++ b/crates/app/src/app.rs
+@@ -1107,7 +1107,7 @@
+                 } else if self.selected_camera_id().is_some() {
+                     self.camera_panel_bottom()
+                 } else if let Some((_, curve)) = self.selected_curve() {
+-                    self.curve_cards_shift() + curve.geometry.map_or(908., |g| if g.profile == poseforge_core::CurveProfile::Tube { 1130. } else { 1038. })
++                    self.curve_cards_shift() + curve.geometry.map_or(if curve.has_mesh_output() {950.} else {908.}, |g| if g.profile == poseforge_core::CurveProfile::Tube { 1130. } else { 1038. })
+                 } else if self.editor.selected.and_then(|id| self.editor.project.node(id)).is_some_and(|n| n.mesh.is_some()) { self.object_shape_bottom().unwrap_or(602.) }
+                 else { 526. }
+             }
+@@ -3099,7 +3099,7 @@
+             | Action::SceneShadowOnly(_)
+             | Action::SceneDelete(_)
+             | Action::SceneDeleteLight(..)
+-            | Action::SceneCurveModifier(..) | Action::SceneCurveGeometry(_) | Action::SceneBranch(..) | Action::SceneMaterialGroup(..) | Action::SceneMaterialGroupToggle(..) | Action::SceneModifierExpand(..)
++            | Action::SceneCurveModifier(..) | Action::SceneCurveModifierVisible(..) | Action::SceneCurveModifierRemove(..) | Action::SceneCurveGeometry(_) | Action::SceneBranch(..) | Action::SceneMaterialGroup(..) | Action::SceneMaterialGroupToggle(..) | Action::SceneModifierExpand(..)
+             | Action::SceneExpand(_)
+             | Action::SceneCloth(_) | Action::SceneClothVisible(_) | Action::SceneClothRemove(_)
+             | Action::SceneDestruction(_) | Action::SceneDestructionVisible(_) | Action::SceneDestructionRemove(_)
+@@ -3388,7 +3388,17 @@
+             Action::MeshOpacity => self.input(a,ui::number_caption((self.preferences.mesh_opacity*100.) as f64)),
+             Action::ToolPanelTransparency => self.input(a, ui::number_caption((self.preferences.tool_panel_transparency * 100.) as f64)),
+             Action::CameraEffectSearch => self.input(a,self.camera_effects.query.clone()),
+-            Action::ModifierSearch => self.input(a,self.procedural.query.clone()),
++            Action::ModifierSearch => { let query=self.modifier_query().to_owned(); self.input(a,query); }
++            Action::CurvePointSearch(id) if self.selected_curve().is_some_and(|(owner,_)| owner==id) => {
++                let query=self.point_query(id).to_owned();
++                self.input(a,query);
++            }
++            Action::CurvePointSearch(_) => {}
++            Action::CurvePointClear(id) => {
++                if self.selected_curve().is_some_and(|(owner,_)| owner==id) {
++                    self.curves.point_query=None; self.curves.point_scroll=None;
++                }
++            }
+             Action::RouteListArea(..) => {},
+             Action::RouteScroll(owner,list,dir) => self.start_route_scroll(owner,list,dir),
+             Action::CameraEffectScroll | Action::ModifierScroll => self.start_card_list_scroll(a == Action::ModifierScroll),
+diff --git a/crates/app/src/cable_controls.rs b/crates/app/src/cable_controls.rs
+--- a/crates/app/src/cable_controls.rs
++++ b/crates/app/src/cable_controls.rs
+@@ -187,25 +187,23 @@
+     pub(super) fn guide_list_metrics(&self) -> (f32, f32, f32) {
+         let Some(s) = self.construction.session.as_ref() else { return (0.,0.,0.); };
+         let cards = 2 + s.cable.guides.points().len();
+-        let full = cards as f32 * 36. + s.end_cards.iter().filter(|&&open| open).count() as f32 * 104.
+-            + if s.selected_guide.is_some() && !s.guide_collapsed { 73. } else { 0. };
++        let full = cards as f32 * 36.;
+         let page = (230_f32).min(full);
+         let maximum = full-page;
+         (self.construction.route_scroll.clamp(0.,maximum), maximum, page)
+     }
+ 
+-    fn guide_controls_height(&self) -> f32 { 74. + self.guide_list_metrics().2 }
++    fn guide_controls_height(&self) -> f32 {
++        let endpoint = self.construction.session.as_ref().is_some_and(|s| s.selected_guide.is_none());
++        175. + if endpoint {31.} else {0.} + self.guide_list_metrics().2
++    }
+ 
+     pub(super) fn reveal_route_guide(&mut self, row_index: usize) {
+         let Some(s) = self.construction.session.as_ref() else { return; };
+         let last = s.cable.guides.points().len()+1;
+         if row_index > last { return; }
+-        let mut top = row_index as f32 * 36.;
+-        if row_index > 0 && s.end_cards[0] { top += 104.; }
+-        let open = s.selected_guide.filter(|_| !s.guide_collapsed).map(|i| i+1);
+-        if open.is_some_and(|i| i < row_index) { top += 73.; }
+-        let height = 30. + if (row_index == 0 && s.end_cards[0]) || (row_index == last && s.end_cards[1]) { 104. }
+-            else if open == Some(row_index) { 73. } else { 0. };
++        let top = row_index as f32 * 36.;
++        let height = 30.;
+         let (offset,max,page) = self.guide_list_metrics();
+         self.construction.route_scroll = offset.min(top).max(top+height-page).clamp(0.,max);
+     }
+@@ -250,54 +248,55 @@
+                 } else { u.disabled_icon_button(rect,"",icon); }
+             }
+         }
+-        let top = y+60.;
+-        u.surface([x,top,w,self.guide_controls_height()-62.],p.bg);
++        let selected = s.selected_guide.filter(|&i| i < guides.len());
++        let (position,pinned,title,field,pin) = if let Some(i) = selected {
++            let g = &guides[i];
++            (g.position,g.pinned,format!("{} {}",self.preferences.language.text("Опора"),i+1),31,C::PinGuide)
++        } else {
++            let first = s.selected_end == 0;
++            (if first {s.cable.start} else {s.cable.end}, if first {s.cable.pin_start} else {s.cable.pin_end},
++                self.preferences.language.text(if first {"Начало"} else {"Конец"}).into_owned(),s.selected_end*3,C::Pin(s.selected_end))
++        };
++        let top=y+60.;
+         let (offset,maximum,page) = self.guide_list_metrics();
+-        let bounds = [x+4.,top+5.,w-8.,page];
+-        let list = ui::RouteList::CableGuides;
+-        u.hits.push(ui::Hit { rect: bounds, action: Action::RouteListArea(s.owner,list) });
+-        let start = (u.rects.len(),u.texts.len(),u.hits.len());
+-        let x = x+6.;
+-        let w = w-12. - if maximum > 0. { 14. } else { 0. };
+-        let mut row = top+6.-offset;
++        u.surface([x,top,w,self.guide_controls_height()-64.],p.bg);
++        u.raw_fitted_label([x+7.,top+3.,w-14.,18.],&title,12.,p.text);
++        let cell=(w-22.)/3.;
++        for (axis,&value) in position.iter().enumerate() {
++            let limit=10_f64.max(f64::from(value.abs())*2.);
++            u.number_field([x+7.+axis as f32*(cell+4.),top+22.,cell,38.],["X","Y","Z"][axis],
++                f64::from(value),Action::Construction(C::Field(field+axis as u8)),SliderRange::new(-limit,limit,0.01));
++        }
++        u.checkbox([x+5.,top+64.,w-10.,26.],"Закрепить",Action::Construction(pin),pinned);
++        let mut list_top=top+98.;
++        if selected.is_none() {
++            u.quiet_button([x+5.,top+94.,w-10.,27.],if s.selected_end==0 {"Указать начало в сцене"} else {"Указать конец в сцене"},
++                Action::Construction(C::Pick(s.selected_end)),s.pick==Some(s.selected_end));
++            list_top+=31.;
++        }
++        let bounds=[x+4.,list_top,w-8.,page];
++        let list=ui::RouteList::CableGuides;
++        u.hits.push(ui::Hit {rect:bounds,action:Action::RouteListArea(s.owner,list)});
++        let start=(u.rects.len(),u.texts.len(),u.hits.len());
++        let left=bounds[0]; let width=bounds[2]-if maximum>0. {14.} else {0.};
+         for i in 0..guides.len()+2 {
+-            let end = if i == 0 { Some(0u8) } else if i == guides.len()+1 { Some(1) } else { None };
+-            let (position, pinned, expanded, toggle, title, first_field, pin) = if let Some(end) = end {
+-                let start = end == 0;
+-                let title = self.preferences.language.text(if start { "Начало" } else { "Конец" }).to_string();
+-                (if start { s.cable.start } else { s.cable.end },
+-                    if start { s.cable.pin_start } else { s.cable.pin_end }, s.end_cards[usize::from(end)],
+-                    C::EndCard(s.owner,end), title, end*3, C::Pin(end))
++            let row = bounds[1]+36.*i as f32-offset;
++            if row+30. <= bounds[1] {continue;}
++            if row >= bounds[1]+page {break;}
++            let end = if i==0 {Some(0)} else if i==guides.len()+1 {Some(1)} else {None};
++            let (action,label,active) = if let Some(e)=end {
++                (C::EndCard(s.owner,e),self.preferences.language.text(if e==0 {"Начало"} else {"Конец"}).into_owned(),selected.is_none() && s.selected_end==e)
+             } else {
+-                let guide = &guides[i-1];
+-                (guide.position,guide.pinned,s.selected_guide==Some(i-1) && !s.guide_collapsed,
+-                    C::GuideCard(s.owner,i-1),format!("{} {}",self.preferences.language.text("Опора"),i),31,C::PinGuide)
++                (C::GuideCard(s.owner,i-1),format!("{} {}",self.preferences.language.text("Опора"),i),selected==Some(i-1))
+             };
+-            let h = 30. + if expanded { if end.is_some() { 104. } else { 73. } } else { 0. };
+-            if row+h <= bounds[1] { row += h+6.; continue; }
+-            if row >= bounds[1]+bounds[3] { break; }
+-            let card = Action::Construction(toggle);
+-            u.stack_card([x,row,w,h],Icon::ClothPin,if expanded {p.accent} else {p.text},expanded,card.clone(),card);
+-            u.raw_fitted_label([x+49.,row+7.,(w-82.).max(1.),18.],&title,12.,p.text);
++            let color=if active {p.accent} else {p.text};
++            u.menu_row([left,row,width,30.],Action::Construction(action),active);
++            Icon::ClothPin.draw(u,[left+6.,row+7.,16.,16.],color);
++            u.raw_fitted_label([left+30.,row+7.,(width-62.).max(1.),18.],&label,12.,color);
+             if end.is_none() {
+-                let remove = if s.selected_guide == Some(i-1) { C::RemoveGuide } else { C::RemoveGuideAt(s.owner,i-1) };
+-                u.scene_close_button([x+w-30.,row+2.,26.,26.],Action::Construction(remove));
+-            }
+-            if expanded {
+-                let cell = (w-16.)/3.;
+-                for (axis,value) in position.iter().enumerate() {
+-                    let limit = 10_f64.max(f64::from(value.abs())*2.);
+-                    u.number_field([x+4.+axis as f32*(cell+4.),row+31.,cell,38.],["X","Y","Z"][axis],
+-                        f64::from(*value),Action::Construction(C::Field(first_field+axis as u8)),SliderRange::new(-limit,limit,0.01));
+-                }
+-                u.checkbox([x+4.,row+72.,w-8.,26.],"Закрепить",Action::Construction(pin),pinned);
+-                if let Some(end) = end {
+-                    u.quiet_button([x+4.,row+101.,w-8.,27.],
+-                        if end==0 { "Указать начало в сцене" } else { "Указать конец в сцене" },
+-                        Action::Construction(C::Pick(end)),s.pick==Some(end));
+-                }
+-            }
+-            row += h+6.;
++                let remove=if active {C::RemoveGuide} else {C::RemoveGuideAt(s.owner,i-1)};
++                u.scene_close_button([left+width-29.,row+2.,26.,26.],Action::Construction(remove));
++            }
+         }
+         clip_scrolled(u,start,bounds,0.);
+         u.route_scrollbar([bounds[0]+bounds[2]-12.,bounds[1],10.,page],s.owner,list,offset,maximum);
+diff --git a/crates/app/src/construction_tools.rs b/crates/app/src/construction_tools.rs
+--- a/crates/app/src/construction_tools.rs
++++ b/crates/app/src/construction_tools.rs
+@@ -31,8 +31,7 @@
+     mode: u8,
+     pub(super) cable: CableSettings,
+     pub(super) selected_guide: Option<usize>,
+-    pub(super) guide_collapsed: bool,
+-    pub(super) end_cards: [bool; 2],
++    pub(super) selected_end: u8,
+     pub(super) cable_length: f32,
+     cable_model: Mat4,
+     cable_centers: Vec<Vec3>,
+@@ -434,8 +433,7 @@
+             outputs: BTreeSet::from([owner]),
+             mode: 1,
+             cable: settings,
+-            guide_collapsed: false,
+-            end_cards: [settings.guides.is_empty(), false],
++            selected_end: 0,
+             selected_guide: (!settings.guides.is_empty()).then_some(0),
+             cable_length: 0.,
+             cable_model,
+@@ -522,8 +520,10 @@
+             }
+             C::EndCard(owner, end) => {
+                 if let Some(s) = self.construction.session.as_mut().filter(|s| s.kind == Kind::Cable && s.owner == owner) {
+-                    if let Some(open) = s.end_cards.get_mut(usize::from(end)) {
+-                        *open = !*open;
++                    if end < 2 {
++                        s.selected_guide = None;
++                        s.selected_end = end;
++                        s.pick = None;
+                         let row = if end == 0 { 0 } else { s.cable.guides.points().len()+1 };
+                         self.reveal_route_guide(row);
+                     }
+@@ -542,7 +542,6 @@
+             C::GuideCard(owner, index) => {
+                 let Some(s) = self.construction.session.as_mut().filter(|s| s.kind == Kind::Cable && s.owner == owner) else { return; };
+                 if index < s.cable.guides.points().len() {
+-                    s.guide_collapsed = s.selected_guide == Some(index) && !s.guide_collapsed;
+                     s.selected_guide = Some(index);
+                     s.pick = None;
+                     self.reveal_route_guide(index+1);
+@@ -586,7 +585,6 @@
+                     return;
+                 };
+                 if let Some(index) = s.selected_guide {
+-                    s.guide_collapsed = false;
+                     s.selected_guide = Some(
+                         index
+                             .saturating_add_signed(step as isize)
+@@ -684,10 +682,12 @@
+                     let Some(point) = s.handle(i) else {
+                         return;
+                     };
+-                    if i >= 2 {
++                    if i < 2 {
++                        s.selected_end = i;
++                        s.selected_guide = None;
++                    } else {
+                         s.selected_guide = Some(usize::from(i - 2));
+-                        s.guide_collapsed = false;
+-                        s.pick = None;
++                            s.pick = None;
+                         self.construction.cable_tab = 1;
+                     }
+                     let original = s.cable;
+@@ -765,6 +765,7 @@
+                 guide.pinned = !guide.pinned;
+             }
+             C::SwapEnds => {
++                if s.selected_guide.is_none() { s.selected_end = 1-s.selected_end; }
+                 std::mem::swap(&mut s.cable.start, &mut s.cable.end);
+                 std::mem::swap(&mut s.cable.pin_start, &mut s.cable.pin_end);
+                 s.cable.guides.points_mut().reverse();
+@@ -1185,17 +1186,18 @@
+             match index {
+                 0 => {
+                     s.cable.start = p;
++                    s.selected_guide=None; s.selected_end=0;
+                     s.pick = Some(1);
+                 }
+                 1 => {
+                     s.cable.end = p;
++                    s.selected_guide=None; s.selected_end=1;
+                     s.pick = None;
+                 }
+                 PICK_GUIDE => match s.cable.add_guide(p) {
+                     Ok(i) => {
+                         s.selected_guide = Some(i);
+-                        s.guide_collapsed = false;
+-                        s.pick = None;
++                            s.pick = None;
+                         self.reveal_route_guide(i+1);
+                     }
+                     Err(e) => {
+diff --git a/crates/app/src/controls.rs b/crates/app/src/controls.rs
+--- a/crates/app/src/controls.rs
++++ b/crates/app/src/controls.rs
+@@ -267,10 +267,19 @@
+         if let Action::MaterialMask(owner,ui::MaskEdit::Field(field))=action {
+             return self.set_material_mask_number(owner,field,surfaces::number(value,0.,1.)?);
+         }
+-        if matches!(action, Action::CameraEffectSearch | Action::ModifierSearch | Action::MaterialListSearch) {
++        if matches!(action, Action::CameraEffectSearch | Action::ModifierSearch | Action::MaterialListSearch | Action::CurvePointSearch(_)) {
+             if value.chars().count()>128 || value.chars().any(char::is_control) {return Err("Поиск: до 128 символов".into());}
+-            if action==Action::MaterialListSearch {self.surface.material_list_query=value.into();self.surface.material_offset=0;}
+-            else if action==Action::ModifierSearch { self.procedural.query=value.into(); self.procedural.scroll=0.; }
++            if let Action::CurvePointSearch(owner) = action {
++                if self.selected_curve().is_some_and(|(id,_)| id==owner) {
++                    self.curves.point_query=Some((owner,value.to_owned())); self.curves.point_scroll=None;
++                }
++            }
++            else if action==Action::MaterialListSearch {self.surface.material_list_query=value.into();self.surface.material_offset=0;}
++            else if action==Action::ModifierSearch {
++                if let Some((id,_))=self.curve_stack_context() {self.curves.modifier_query=Some((id,value.into()));}
++                else {self.procedural.query=value.into();}
++                self.procedural.scroll=0.;
++            }
+             else { self.camera_effects.query=value.into(); self.camera_effects.scroll=0.; }
+             return Ok(());
+         }
+diff --git a/crates/app/src/curve_controls.rs b/crates/app/src/curve_controls.rs
+--- a/crates/app/src/curve_controls.rs
++++ b/crates/app/src/curve_controls.rs
+@@ -13,9 +13,10 @@
+     pub drawing: bool,
+     pub edit_points: bool,
+     pub point: usize,
+-    collapsed_point: Option<(u64, usize)>,
++    pub modifier_query: Option<(u64, String)>,
++    pub point_query: Option<(u64, String)>,
+     pub popup_scroll: f32,
+-    point_scroll: Option<(u64, usize, f32)>,
++    pub(super) point_scroll: Option<(u64, usize, f32)>,
+ }
+ #[derive(Clone)]
+ pub(super) enum CurveDrag {
+@@ -93,33 +94,22 @@
+         let Some((id, source)) = self.selected_curve() else { return; };
+         if let C::PointCard(owner, index) = action {
+             if owner == id && index < source.points.len() {
+-                let (old,_,_) = self.point_list_metrics(id,source);
+-                let already_open = self.curves.point == index && self.curves.collapsed_point != Some((id,index));
++                let (offset,maximum,page) = self.point_list_metrics(id,source);
++                let top = self.point_rows(id,source).iter().position(|&i| i==index).map(|row| row as f32 * 32.);
+                 self.curves.point = index;
+-                self.curves.collapsed_point = already_open.then_some((id,index));
+-                let (_, curve) = self.selected_curve().unwrap();
+-                let (_, max, page) = self.point_list_metrics(id,curve);
+-                let top = index as f32*36.;
+-                let height = if already_open { 30. } else { 80. };
+-                let offset = old.min(top).max(top+height-page).clamp(0.,max);
+-                self.curves.point_scroll = Some((id,index,offset));
++                self.curves.point_scroll = top.map(|y| (id,index,offset.min(y).max(y+32.-page).clamp(0.,maximum)));
+             }
+             return;
+         }
+         if let C::PointPage(step) = action {
+-            let count = source.points.len();
+-            let selected = self.curves.point.min(count-1);
+-            let first = if self.curves.point_scroll.is_some_and(|(owner,point,_)| owner == id && point == selected) {
+-                let (offset,_,_) = self.point_list_metrics(id,source);
+-                let extra = if self.curves.collapsed_point == Some((id,selected)) { 0. } else { 50. };
+-                if offset >= selected as f32*36. && offset < (selected+1) as f32*36.+extra { selected }
+-                else { ((offset - if offset > selected as f32*36. { extra } else { 0. }) / 36.) as usize }
+-            } else { selected };
+-            let page = (first.min(count-1)/POINTS_PER_PAGE)
+-                .saturating_add_signed(step as isize).min((count-1)/POINTS_PER_PAGE);
+-            self.curves.point_scroll = None;
+-            self.curves.point = page * POINTS_PER_PAGE;
+-            self.curves.collapsed_point = None;
++            let rows = self.point_rows(id,source);
++            if rows.is_empty() { return; }
++            let (offset,_,_) = self.point_list_metrics(id,source);
++            let first = ((offset/32.).round() as usize).min(rows.len()-1);
++            let next = (first/POINTS_PER_PAGE).saturating_add_signed(step as isize)
++                .min((rows.len()-1)/POINTS_PER_PAGE) * POINTS_PER_PAGE;
++            self.curves.point = rows[next];
++            self.curves.point_scroll = Some((id, rows[next], next as f32*32.));
+             return;
+         }
+         let mut curve = source.clone();
+@@ -128,7 +118,7 @@
+         let point = self.curves.point;
+         match action {
+             C::EditPoints => { self.curves.edit_points = !self.curves.edit_points; if self.surface.tab!=7 {self.set_properties_tab(0);} return; }
+-            C::Point(step) => { self.curves.collapsed_point = None; self.curves.point = (point as isize + step as isize).rem_euclid(curve.points.len() as isize) as usize; return; }
++            C::Point(step) => { self.curves.point = (point as isize + step as isize).rem_euclid(curve.points.len() as isize) as usize; return; }
+             C::Field(field) => {
+                 if let Some((value, _, _, _)) = self.curve_field(field) { self.input(Action::Curve(action), ui::number_caption(value as f64)); }
+                 return;
+@@ -150,26 +140,11 @@
+             C::Interpolation(kind) => {
+                 let target = match kind { 0 => I::Polyline, 2 => I::Bezier, _ => I::Smooth };
+                 if target == curve.interpolation { return; }
+-                if curve.interpolation == I::Bezier {
+-                    curve.points = curve.points.iter().step_by(3).copied().collect();
+-                    if curve.closed { curve.points.pop(); }
+-                }
+-                if target == I::Bezier {
+-                    let p: Vec<_> = curve.points.iter().copied().map(Vec3::from_array).collect(); let n = p.len();
+-                    let at = |i: isize| p[if curve.closed { i.rem_euclid(n as isize) as usize } else { i.clamp(0, n as isize - 1) as usize }];
+-                    let mut points = vec![p[0].to_array()];
+-                    for i in 0..(if curve.closed { n } else { n - 1 }) {
+-                        let i = i as isize;
+-                        points.extend([(at(i) + (at(i + 1) - at(i - 1)) / 6.).to_array(),
+-                            (at(i + 1) - (at(i + 2) - at(i)) / 6.).to_array(), at(i + 1).to_array()]);
+-                    }
+-                    curve.points = points;
+-                }
+-                curve.interpolation = target;
++                curve.set_interpolation(target);
+             }
+             C::Split|C::Extend|C::DeletePoint|C::AddPoint if action!=C::AddPoint || curve.interpolation==I::Bezier => {
+                 let edit=match action {C::Extend=>curve.extend_endpoint(point),C::DeletePoint=>curve.remove_control(point),_=>curve.split_span(point)};
+-                match edit {Ok(index)=>{self.curves.point=index;self.curves.collapsed_point=None;},Err(e)=>{self.status=e.to_string();return;}}
++                match edit {Ok(index)=>{self.curves.point=index;},Err(e)=>{self.status=e.to_string();return;}}
+             }
+             C::Reverse=>{self.curves.point=curve.reverse_direction(point);}
+             C::StraightHandles if curve.interpolation==I::Bezier=>{
+@@ -185,7 +160,7 @@
+                 let next = if point + 1 < curve.points.len() { p.lerp(Vec3::from_array(curve.points[point + 1]), 0.5) }
+                     else if curve.closed { p.lerp(Vec3::from_array(curve.points[0]), 0.5) }
+                     else { p + Vec3::X * 0.25 };
+-                curve.points.insert(point + 1, next.to_array()); self.curves.point = point + 1; self.curves.collapsed_point = None;
++                curve.points.insert(point + 1, next.to_array()); self.curves.point = point + 1;
+             }
+             C::Convert => { let result = self.editor.convert_curve_to_mesh(id); self.result(result); self.curves.edit_points = false; self.invalidate_geometry(); return; }
+             _ => return,
+@@ -232,21 +207,44 @@
+         self.editor.set_curve(id, curve).map_err(|e| e.to_string())?;
+         self.invalidate_geometry(); self.update_dirty(); Ok(true)
+     }
++    pub(super) fn point_query(&self, owner: u64) -> &str {
++        if let Some(input) = self.input.as_ref().filter(|i| i.purpose == Action::CurvePointSearch(owner)) {
++            return &input.value;
++        }
++        self.curves.point_query.as_ref().filter(|(id,_)| *id == owner).map_or("", |(_,q)| q)
++    }
++
++    fn point_title(&self, curve: &CurveData, i: usize) -> String {
++        let (role, number) = match (curve.interpolation, i % 3) {
++            (I::Bezier, 1) => ("Исходящая ручка", i/3+1),
++            (I::Bezier, 2) => ("Входящая ручка", i/3+2),
++            (I::Bezier, _) => ("Опора", i/3+1),
++            _ => ("Опора", i+1),
++        };
++        format!("{} {}", self.preferences.language.text(role), number)
++    }
++
++    fn point_rows(&self, id: u64, curve: &CurveData) -> Vec<usize> {
++        let q = self.point_query(id).trim().to_lowercase();
++        (0..curve.points.len()).filter(|&i| q.is_empty() || self.point_title(curve,i).to_lowercase().contains(&q)).collect()
++    }
++
+     fn point_list_metrics(&self, id: u64, curve: &CurveData) -> (f32, f32, f32) {
+-        let count = curve.points.len();
+-        let selected = self.curves.point.min(count-1);
+-        let extra = if self.curves.collapsed_point == Some((id,selected)) { 0. } else { 50. };
+-        let full = count as f32 * 36. + extra;
+-        let page = (POINTS_PER_PAGE as f32 * 36. + extra).min(full);
+-        let maximum = full-page;
++        let rows = self.point_rows(id,curve);
++        let full = rows.len().max(1) as f32 * 32.;
++        let page = full.min(POINTS_PER_PAGE as f32 * 32.);
++        let maximum = full - page;
++        let selected = self.curves.point.min(curve.points.len()-1);
++        let row = rows.iter().position(|&i| i == selected).unwrap_or(0);
++        let initial = (row / POINTS_PER_PAGE * POINTS_PER_PAGE) as f32 * 32.;
+         let offset = self.curves.point_scroll.filter(|&(owner,point,_)| owner == id && point == selected)
+-            .map_or((selected / POINTS_PER_PAGE * POINTS_PER_PAGE) as f32 * 36., |(_,_,v)| v);
++            .map_or(initial, |(_,_,v)| v);
+         (offset.clamp(0., maximum), maximum, page)
+     }
+ 
+-    fn point_cards_height(&self, id: u64, curve: &CurveData) -> f32 {
++    pub(super) fn point_cards_height(&self, id: u64, curve: &CurveData) -> f32 {
+         let (_, maximum, page) = self.point_list_metrics(id, curve);
+-        10. + page + if maximum > 0. { 31. } else { 0. }
++        108. + page + if maximum > 0. { 28. } else { 0. }
+     }
+ 
+     fn route_scroll_metrics(&self, owner: u64, list: ui::RouteList) -> Option<(f32, f32, f32)> {
+@@ -320,63 +318,54 @@
+             + if curve.circle_radius().is_some() {50.} else {0.})
+     }
+ 
+-    fn draw_point_cards(&self, u: &mut Ui, x: f32, top: f32, w: f32, id: u64, curve: &CurveData) {
++    pub(super) fn draw_point_cards(&self, u: &mut Ui, x: f32, top: f32, w: f32, id: u64, curve: &CurveData) {
+         let p = u.palette();
+-        let count = curve.points.len();
+-        let selected = self.curves.point.min(count-1);
++        let selected = self.curves.point.min(curve.points.len()-1);
+         let (offset, maximum, page) = self.point_list_metrics(id,curve);
++        let rows = self.point_rows(id,curve);
+         let list = ui::RouteList::CurvePoints;
+-        let bounds = [x+4., top+5., w-8., page];
+-        u.surface([x,top,w,self.point_cards_height(id,curve)], p.bg);
++        let bounds = [x+4., top+103., w-8., page];
++        let width = bounds[2] - if maximum > 0. { 14. } else { 0. };
++        u.surface([x,top,w,self.point_cards_height(id,curve)],p.bg);
++        u.raw_fitted_label([x+7.,top+3.,w-14.,18.],&self.point_title(curve,selected),12.,p.text);
++        let cell = (w-22.)/3.;
++        let editable = self.node_selectable(id) && !self.scene_write_pending() && !self.editor.playing;
++        for (axis, &value) in curve.points[selected].iter().enumerate() {
++            let rect = [x+7.+axis as f32*(cell+4.),top+22.,cell,42.];
++            let label = ["X","Y","Z"][axis];
++            let limit = 10_f64.max(f64::from(value.abs())*2.);
++            if editable { u.number_field(rect,label,value.into(),Action::Curve(C::Field(axis as u8)),SliderRange::new(-limit,limit,0.01)); }
++            else { u.disabled_button(rect,&format!("{label}  {value:.3}")); }
++        }
++        let search = [x+5.,top+69.,w-10.,29.];
++        u.search_field(search,self.point_query(id),"Поиск опор и ручек…",Action::CurvePointSearch(id));
++        Icon::Search.draw(u,[search[0]+6.,search[1]+7.,15.,15.],p.muted);
+         u.hits.push(ui::Hit { rect: bounds, action: Action::RouteListArea(id,list) });
+-        let start = (u.rects.len(), u.texts.len(), u.hits.len());
+-        let x = x + 6.;
+-        let card_width = w - 12. - if maximum > 0. { 14. } else { 0. };
+-        let mut y = top + 6. - offset;
+-        let mut first = count;
+-        let mut last = 0;
+-        for i in 0..count {
+-            let w = card_width;
+-            let expanded = selected == i && self.curves.collapsed_point != Some((id,i));
+-            let h = if expanded { 80. } else { 30. };
+-            if y+h <= bounds[1] { y += h+6.; continue; }
+-            if y >= bounds[1]+bounds[3] { break; }
+-            first = first.min(i);
+-            last = i+1;
+-            let action = Action::Curve(C::PointCard(id,i));
+-            let handle = curve.interpolation == I::Bezier && i % 3 != 0;
+-            let (role, number) = match (curve.interpolation, i % 3) {
+-                (I::Bezier, 1) => ("Исходящая ручка", i/3+1),
+-                (I::Bezier, 2) => ("Входящая ручка", i/3+2),
+-                (I::Bezier, _) => ("Опора", i/3+1),
+-                _ => ("Опора", i+1),
+-            };
+-            let title = format!("{} {}", self.preferences.language.text(role), number);
+-            let icon = if handle { Icon::Move } else { Icon::Curve };
+-            u.stack_card([x,y,w,h], icon, if selected==i {p.accent} else {p.text}, expanded, action.clone(), action);
+-            u.raw_fitted_label([x+49.,y+7.,w-54.,18.], &title, 12., p.text);
+-            if expanded {
+-                let cell = (w-16.)/3.;
+-                for (axis, value) in curve.points[i].iter().enumerate() {
+-                    let limit = 10_f64.max(f64::from(value.abs())*2.);
+-                    u.number_field([x+4.+axis as f32*(cell+4.),y+31.,cell,44.],
+-                        ["X","Y","Z"][axis], f64::from(*value), Action::Curve(C::Field(axis as u8)),
+-                        SliderRange::new(-limit,limit,0.01));
+-                }
+-            }
+-            y += h+6.;
+-        }
+-        clip_scrolled(u, start, bounds, 0.);
++        let start = (u.rects.len(),u.texts.len(),u.hits.len());
++        let first = (offset/32.).floor() as usize;
++        for (row,&i) in rows.iter().enumerate().skip(first) {
++            let y = bounds[1]+32.*row as f32-offset;
++            if y >= bounds[1]+page { break; }
++            let active = i == selected;
++            let rect = [bounds[0],y,width,30.];
++            u.menu_row(rect, Action::Curve(C::PointCard(id,i)),active);
++            let color = if active { p.accent } else { p.text };
++            let icon = if curve.interpolation == I::Bezier && i%3!=0 { Icon::Move } else { Icon::Curve };
++            icon.draw(u,[rect[0]+6.,y+7.,16.,16.],color);
++            u.raw_fitted_label([rect[0]+29.,y+7.,(width-34.).max(1.),18.],&self.point_title(curve,i),12.,color);
++        }
++        if rows.is_empty() { u.fitted_label([bounds[0]+5.,bounds[1]+7.,width-10.,18.],"Опоры не найдены",11.,p.muted); }
++        clip_scrolled(u,start,bounds,0.);
+         if maximum > 0. {
+-            u.route_scrollbar([bounds[0]+bounds[2]-12.,bounds[1],10.,page], id, list, offset, maximum);
+-            let y = top+page+10.;
+-            let w = w-12.;
+-            for (col, step, icon, available) in [(0.,-1,Icon::Previous,offset>0.),(w-28.,1,Icon::Next,offset<maximum)] {
+-                let rect = [x+col,y-1.,28.,26.];
+-                if available { u.quiet_icon_button(rect,"",Action::Curve(C::PointPage(step)),false,icon); }
+-                else { u.disabled_icon_button(rect,"",icon); }
+-            }
+-            u.raw_fitted_label([x+36.,y+4.,w-70.,18.], &format!("{}–{} / {}", first+1,last,count),11.,p.muted);
++            u.route_scrollbar([bounds[0]+bounds[2]-12.,bounds[1],10.,page],id,list,offset,maximum);
++            let y = bounds[1]+page+2.;
++            for (col,step,icon,available) in [(0.,-1,Icon::Previous,offset>0.),(w-36.,1,Icon::Next,offset<maximum)] {
++                let r = [x+4.+col,y,28.,24.];
++                if available { u.quiet_icon_button(r,"",Action::Curve(C::PointPage(step)),false,icon); }
++                else { u.disabled_icon_button(r,"",icon); }
++            }
++            let last = (((offset+page)/32.).ceil() as usize).min(rows.len());
++            u.raw_fitted_label([x+40.,y+4.,w-80.,17.],&format!("{}–{} / {}",first+1,last,rows.len()),11.,p.muted);
+         }
+     }
+ 
+@@ -492,7 +481,10 @@
+             let tail = if g.profile == CurveProfile::Tube { 1044. } else { 952. } + shift;
+             u.quiet_button([x, tail, w, 28.], "Убрать геометрию", Action::Curve(C::RemoveGeometry), false);
+             u.icon_button([x, tail + 40., w, 30.], "Преобразовать в меш", Action::Curve(C::Convert), false, Icon::Grid);
+-        } else { u.icon_button([x, 858. + shift, w, 32.], "Добавить геометрию", Action::Curve(C::AddGeometry), false, Icon::Grid); }
++        } else {
++            u.icon_button([x,858.+shift,w,32.],"Добавить геометрию",Action::Curve(C::AddGeometry),false,Icon::Grid);
++            if c.has_mesh_output() { u.icon_button([x,898.+shift,w,30.],"Преобразовать в меш",Action::Curve(C::Convert),false,Icon::Object); }
++        }
+     }
+     pub(super) fn curve_pointer_down(&mut self) -> bool {
+         if self.has_modal() || self.editor.mode != EditorMode::Scene || self.editor.playing || self.job.is_some() || self.authoring.editing.is_some() { return false; }
+@@ -520,7 +512,7 @@
+                     let Some(start) = plane_point(&view, self.viewport(), self.mouse, origin, normal) else { return true; };
+                     let inverse = model.inverse(); if !inverse.is_finite() { return true; }
+                     self.curves.point = index;
+-                    self.curves.collapsed_point = None;
++                   
+                     self.editor.begin_edit("Переместить точку кривой");
+                     self.drag = Some(Drag::Curve(CurveDrag::Point { id, original, index, inverse, origin, normal, start }));
+                     self.drag_button = Some(MouseButton::Left); return true;
+@@ -605,7 +597,7 @@
+             let selected = self.editor.selected == Some(node.id);
+             let path = editing_path == Some(node.id);
+             let Some(curve) = node.curve.as_ref().filter(|_| self.editor.project.node_visible(node.id, false) && self.in_isolation(node.id)) else { continue; };
+-            if !selected && !path && curve.geometry.is_some() && self.path_pick.is_none() && self.procedural.curve_pick.is_none() { continue; }
++            if !selected && !path && curve.has_surface() && self.path_pick.is_none() && self.procedural.curve_pick.is_none() { continue; }
+             let Some(model) = globals.get(&node.id) else { continue; };
+             let Ok(points) = curve.samples() else { continue; };
+             for pair in points.windows(2).take(budget) {
+diff --git a/crates/app/src/curve_tools.rs b/crates/app/src/curve_tools.rs
+--- a/crates/app/src/curve_tools.rs
++++ b/crates/app/src/curve_tools.rs
+@@ -5,14 +5,63 @@
+ 
+ pub(super) fn modifier_icon(k:K)->Icon {match k {
+     K::Smooth=>Icon::Relax,K::Resample=>Icon::EqualSpace,K::Wave=>Icon::Wave,K::Reverse=>Icon::Mirror,
++    K::OffsetZ=>Icon::Move, K::FlattenZ=>Icon::Flatten, K::Scale=>Icon::Scale, K::Mesh=>Icon::Object,
+ }}
+ impl App {
+     pub(super) fn curve_mesh_target(&self,owner:u64)->bool {
+         self.curves.geometry_modifiers==Some(owner) && self.editor.project.node(owner).is_some_and(|n|n.mesh.is_some() && n.curve.is_some())
+     }
+-    pub(super) fn curve_stack_height(&self,owner:u64,c:&CurveData)->f32 {
+-        c.modifiers.iter().map(|m|33.+if self.curves.active_curve_modifier==Some((owner,m.id)) {m.fields().len() as f32*27.} else {0.}).sum()
+-    }
++    pub(super) fn curve_stack_context(&self) -> Option<(u64,&CurveData)> {
++        self.selected_curve().filter(|(id,_)| self.modifier_context_owner()==Some(*id) && !self.curve_mesh_target(*id))
++    }
++
++    fn curve_modifier_height(&self, owner: u64, row: &CurveModifier) -> f32 {
++        33. + if self.curves.active_curve_modifier==Some((owner,row.id)) {row.fields().len() as f32 * 27.} else {0.}
++    }
++
++    pub(super) fn curve_stack_size(&self, owner: u64, curve: &CurveData) -> (f32,f32) {
++        let q = self.modifier_query().trim().to_lowercase();
++        let full: f32 = curve.modifiers.iter().filter(|m| self.curve_modifier_matches(m,&q))
++            .map(|m| self.curve_modifier_height(owner,m)).sum();
++        let page = full.clamp(36.,198.);
++        (page,(full-page).max(0.))
++    }
++
++    fn curve_modifier_matches(&self, row: &CurveModifier, q: &str) -> bool {
++        q.is_empty() || self.preferences.language.text(row.kind.label()).to_lowercase().contains(q)
++    }
++
++    pub(super) fn reveal_curve_modifier(&mut self, owner: u64, id: u64) {
++        let Some(curve) = self.editor.project.node(owner).and_then(|n| n.curve.as_ref()) else {return;};
++        let Some(row) = curve.modifiers.iter().find(|m| m.id==id) else {return;};
++        if !self.curve_modifier_matches(row,&self.modifier_query().trim().to_lowercase()) {
++            self.curves.modifier_query=None;
++        }
++        let curve = self.editor.project.node(owner).unwrap().curve.as_ref().unwrap();
++        let q = self.modifier_query().trim().to_lowercase();
++        let (page,max) = self.curve_stack_size(owner,curve);
++        let mut top = 0.;
++        for m in curve.modifiers.iter().filter(|m| self.curve_modifier_matches(m,&q)) {
++            let height = self.curve_modifier_height(owner,m);
++            if m.id == id {
++                self.procedural.scroll = self.procedural.scroll.min(top).max(top+height-page).clamp(0.,max);
++                break;
++            }
++            top += height;
++        }
++    }
++
++    pub(super) fn change_curve_modifier(&mut self, owner: u64, row: u64, remove: bool) {
++        if self.has_modal() || !self.modifier_editable(owner) { return; }
++        let Some(mut curve) = self.editor.project.node(owner).and_then(|n| n.curve.clone()) else { return; };
++        let Some(index) = curve.modifiers.iter().position(|m| m.id==row) else { return; };
++        if remove { curve.modifiers.remove(index); }
++        else { curve.modifiers[index].enabled = !curve.modifiers[index].enabled; }
++        if self.save_curve_stack(owner,curve) && remove && self.curves.active_curve_modifier==Some((owner,row)) {
++            self.curves.active_curve_modifier=None;
++        }
++    }
++
+     fn curve_row_drop(&self,owner:u64)->Option<(u64,bool)>{
+         if !ui::contains(self.properties_content_rect(),self.mouse){return None;}
+         self.ui.hits.iter().find_map(|h|match h.action {
+@@ -30,9 +79,10 @@
+         c.modifiers.insert(to+usize::from(after),m);
+         self.save_curve_stack(owner,c);
+     }
+-    fn save_curve_stack(&mut self,owner:u64,c:CurveData) {
++    fn save_curve_stack(&mut self,owner:u64,c:CurveData) -> bool {
+         let result=self.editor.set_curve(owner,c);
+-        if self.result(result).is_some(){self.invalidate_geometry();self.update_dirty();self.redraw();}
++        if self.result(result).is_none() { return false; }
++        self.invalidate_geometry(); self.update_dirty(); self.redraw(); true
+     }
+     pub(super) fn curve_modifier_field(&mut self,owner:u64,id:u64,field:u8,text:&str)->Result<(),String>{
+         if self.surface.tab!=8 || !self.modifier_editable(owner) || self.curve_mesh_target(owner){return Err("Модификатор недоступен".into());}
+@@ -48,7 +98,7 @@
+     pub(super) fn curve_modifier_action(&mut self,a:C)->bool {
+         if let C::ModifierTarget(mesh)=a {
+             if let Some((id,c))=self.selected_curve() {
+-                if !mesh || c.geometry.is_some(){self.curves.geometry_modifiers=mesh.then_some(id);self.inspector_scroll=0.;self.procedural.scroll=0.;}
++                if !mesh || c.has_mesh_output(){self.curves.geometry_modifiers=mesh.then_some(id);self.inspector_scroll=0.;self.procedural.scroll=0.;}
+             }
+             return true;
+         }
+@@ -59,6 +109,10 @@
+         };
+         let Some((_,source))=self.selected_curve().filter(|(o,_)|*o==owner) else{return true;};
+         if self.surface.tab!=8 || self.curve_mesh_target(owner) || !self.modifier_editable(owner){return true;}
++        if matches!(a,C::ModifierToggle(..)|C::ModifierRemove(..)) {
++            self.change_curve_modifier(owner,id,matches!(a,C::ModifierRemove(..)));
++            return true;
++        }
+         let mut c=source.clone();
+         if let C::AddModifier(_,kind)=a {
+             match c.add_curve_modifier(kind) {
+@@ -66,7 +120,7 @@
+                     self.curves.active_curve_modifier=Some((owner,new));
+                     self.scene_tools.material_expanded.insert(owner);
+                     self.scene_tools.closed_branches.remove(&(owner,ui::SceneBranch::SplineModifiers));
+-                    self.save_curve_stack(owner,c);
++                    if self.save_curve_stack(owner,c) { self.reveal_curve_modifier(owner,new); }
+                 }
+                 Err(e)=>self.status=e.to_string(),
+             }
+@@ -75,30 +129,48 @@
+         let Some(index)=c.modifiers.iter().position(|m|m.id==id) else{return true;};
+         let m=&mut c.modifiers[index];
+         match a {
+-            C::ModifierRow(..)=>{self.curves.active_curve_modifier=(self.curves.active_curve_modifier!=Some((owner,id))).then_some((owner,id));return true;}
++            C::ModifierRow(..)=>{self.curves.active_curve_modifier=(self.curves.active_curve_modifier!=Some((owner,id))).then_some((owner,id));self.reveal_curve_modifier(owner,id);return true;}
+             C::ModifierGrip(..)=>{self.drag=Some(Drag::Curve(super::curve_controls::CurveDrag::Modifier{owner,row:id}));self.drag_button=Some(MouseButton::Left);return true;}
+             C::ModifierField(_,_,field)=>{if let Some(value)=m.fields().into_iter().find(|f|f.0==field){self.input(Action::Curve(a),ui::number_caption(value.2 as f64));}return true;}
+-            C::ModifierToggle(..)=>m.enabled=!m.enabled,
+             C::ModifierReset(..)=>*m=CurveModifier {enabled:m.enabled,..CurveModifier::new(id,m.kind)},
+             C::ModifierCopy(..)=>{
+                 let mut copy=m.clone();
+                 match c.add_curve_modifier(copy.kind) {Ok(new)=>{copy.id=new;c.modifiers.pop();c.modifiers.insert(index+1,copy);self.curves.active_curve_modifier=Some((owner,new));},Err(e)=>{self.status=e.to_string();return true;}}
+             }
+-            C::ModifierRemove(..)=>{c.modifiers.remove(index);}
+             C::ModifierApply(..)=>match c.apply_curve_modifier(id){Ok(curve)=>c=curve,Err(e)=>{self.status=e.to_string();return true;}},
+             _=>return true,
+         }
+-        self.save_curve_stack(owner,c);true
++        if self.save_curve_stack(owner,c) {
++            if let Some((o,row))=self.curves.active_curve_modifier.filter(|(o,_)| *o==owner) {
++                self.reveal_curve_modifier(o,row);
++            }
++        }
++        true
+     }
+     pub(super) fn draw_curve_stack(&self,u:&mut Ui,x:f32,mut y:f32,w:f32,id:u64,c:&CurveData) {
+         let enabled=self.modifier_editable(id);let p=u.palette();
+         if enabled && c.modifiers.len()<16 {u.quiet_button([x,y,w,26.],"+ Добавить модификатор",Action::DropdownOpen(DropdownKind::CurveModifierAdd(id)),false);}
+         else {u.disabled_button([x,y,w,26.],"+ Добавить модификатор");}
+-        y+=32.;
+-        for m in &c.modifiers {
++        let top=y+32.;
++        let (page,maximum)=self.curve_stack_size(id,c);
++        let offset=self.procedural.scroll.clamp(0.,maximum);
++        let query=self.modifier_query().trim().to_lowercase();
++        u.surface([x,top,w,page+47.],p.bg);
++        let search=[x+5.,top+page+11.,w-10.,29.];
++        u.search_field(search,self.modifier_query(),"Поиск модификаторов…",Action::ModifierSearch);
++        Icon::Search.draw(u,[search[0]+6.,search[1]+7.,15.,15.],p.muted);
++        let bounds=[x+5.,top+5.,w-if maximum>0. {24.} else {10.},page];
++        let start=(u.rects.len(),u.texts.len(),u.hits.len());
++        let x=bounds[0]; let w=bounds[2];
++        y=bounds[1]-offset;
++        let mut found=false;
++        for m in c.modifiers.iter().filter(|m| self.curve_modifier_matches(m,&query)) {
++            found=true;
+             let open=self.curves.active_curve_modifier==Some((id,m.id));
+             let fields=m.fields();let height=29.+if open {fields.len() as f32*27.}else{0.};
+-            u.surface([x,y,w,height],p.elevated);
++            if y>=bounds[1]+page {break;}
++            if y+height<=bounds[1] {y+=height+4.;continue;}
++            u.surface([x,y,w,height],p.panel);
+             let row=Action::Curve(C::ModifierRow(id,m.id));
+             let rect=[x,y,w,28.];u.hits.push(ui::Hit{rect,action:row.clone()});
+             for dy in [8.,13.,18.] {u.rounded_rect([x+6.,y+dy,2.7,2.7],p.muted,1.35);}
+@@ -106,16 +178,17 @@
+             u.disclosure_button([x+14.,y+2.,16.,24.],Some(row),open);
+             modifier_icon(m.kind).draw(u,[x+32.,y+6.,16.,16.],p.muted);
+             let title=if w>=310. {m.kind.label()} else {match m.kind {
+-                K::Wave=>"Волна",K::Smooth=>"Сглаживание",K::Resample=>"Число точек",K::Reverse=>"Направление",
++                K::Wave=>"Волна",K::Smooth=>"Сглаживание",K::Resample=>"Число точек",K::Reverse=>"Направление", K::Mesh=>"Меш", _=>m.kind.label(),
+             }};
+-            u.fitted_label([x+51.,y+6.,(w-153.).max(8.),17.],title,12.,p.text);
++            let side=(w*0.075).clamp(15.,20.);
++            let left=x+w-5.*side;
++            u.fitted_label([x+51.,y+6.,(left-x-53.).max(1.),17.],title,12.,if m.enabled {p.text} else {p.muted});
+             if enabled {
+-                let left=x+w-100.;
+-                u.eye_button([left,y+2.,19.,23.],Action::Curve(C::ModifierToggle(id,m.id)),m.enabled);
++                u.eye_button([left,y+2.,side,23.],Action::Curve(C::ModifierToggle(id,m.id)),m.enabled);
+                 for (j,a,icon) in [(1,C::ModifierApply(id,m.id),Icon::Check),(2,C::ModifierCopy(id,m.id),Icon::Copy),(3,C::ModifierReset(id,m.id),Icon::Reset)] {
+-                    u.quiet_icon_button([left+j as f32*20.,y+2.,20.,23.],"",Action::Curve(a),false,icon);
++                    u.quiet_icon_button([left+j as f32*side,y+2.,side,23.],"",Action::Curve(a),false,icon);
+                 }
+-                u.scene_close_button([left+80.,y+2.,20.,23.],Action::Curve(C::ModifierRemove(id,m.id)));
++                u.scene_close_button([left+4.*side,y+2.,side,23.],Action::Curve(C::ModifierRemove(id,m.id)));
+             }
+             if open {for (j,(field,label,v,lo,hi,step)) in fields.into_iter().enumerate(){
+                 let r=[x+5.,y+29.+j as f32*27.,w-10.,24.];
+@@ -126,6 +199,13 @@
+                 if let Some((target,after))=self.curve_row_drop(id) {if target==m.id {Self::list_line(u,rect,after,false);}}
+             }
+             y+=height+4.;
++        }
++        if !found {
++            u.fitted_label([x+5.,bounds[1]+8.,w-10.,18.],if c.modifiers.is_empty() {"Нет модификаторов"} else {"Модификаторы не найдены"},11.,p.muted);
++        }
++        clip_scrolled(u,start,bounds,0.);
++        if maximum>0. {
++            u.vertical_scrollbar([bounds[0]+bounds[2]+3.,bounds[1],11.,page],offset/maximum,page/(maximum+page),Action::ModifierScroll);
+         }
+     }
+     pub(super) fn draw_curve_geometry_tools(&self,u:&mut Ui,x:f32,w:f32,owner:u64,c:&CurveData) {
+@@ -156,16 +236,8 @@
+             if unlocked {u.quiet_button(rect,label,Action::Curve(C::Interpolation(i as u8)),c.interpolation==kind);}
+             else {u.disabled_button(rect,label);}
+         }
+-        for (i,a) in [C::Point(-1),C::Point(1)].into_iter().enumerate(){
+-            u.quiet_button([x+i as f32*(half+4.),338.+extra,half,24.],if i==0 {"‹"}else{"›"},Action::Curve(a),false);
+-        }
+-        let label=format!("{} {}/{}",self.preferences.language.text("Точка"),point+1,n);
+-        u.raw_fitted_label([x,369.+extra,w,17.],&label,12.,u.palette().text);
+-        for axis in 0..3 {
+-            let v=c.points[point][axis];let rect=[x,390.+extra+axis as f32*28.,w,25.];
+-            if unlocked {u.number_field(rect,["X","Y","Z"][axis],v.into(),Action::Curve(C::Field(axis as u8)),SliderRange::new((-5_f64).min(v.into()),5_f64.max(v.into()),0.01));}
+-            else {u.disabled_button(rect,["X","Y","Z"][axis]);}
+-        }
+-        button(u,[x,478.+extra,w,26.],"Нарисовать кривую",C::Draw,Icon::DrawCurve,true,self.curves.drawing);
++        let list_y = 337.+extra;
++        self.draw_point_cards(u,x,list_y,w,owner,c);
++        button(u,[x,list_y+self.point_cards_height(owner,c)+6.,w,26.],"Нарисовать кривую",C::Draw,Icon::DrawCurve,true,self.curves.drawing);
+     }
+ }
+diff --git a/crates/app/src/locale/translations.rs b/crates/app/src/locale/translations.rs
+--- a/crates/app/src/locale/translations.rs
++++ b/crates/app/src/locale/translations.rs
+@@ -1,6 +1,19 @@
+ //! Offline UI catalog keyed by the shared English message. Columns are de, ko, ja and zh-Hans.
+ #[rustfmt::skip]
+ pub(super) static TEXT: &[(&str, [&str; 4])] = &[
++    ("Offset along Z", ["Versatz entlang Z", "Z축으로 이동", "Z 軸方向に移動", "沿 Z 轴偏移"]),
++    ("Project onto XY", ["Auf XY projizieren", "XY 평면에 투영", "XY 平面に投影", "投影到 XY 平面"]),
++    ("Scale curve", ["Kurve skalieren", "커브 크기 조절", "カーブを拡大縮小", "缩放曲线"]),
++    ("Mesh along curve", ["Mesh entlang der Kurve", "커브를 따라 메시 생성", "カーブに沿ってメッシュを生成", "沿曲线生成网格"]),
++    ("Projection strength", ["Projektionsstärke", "투영 강도", "投影の強さ", "投影强度"]),
++    ("Scale factor", ["Skalierungsfaktor", "배율", "拡大率", "缩放系数"]),
++    ("Search anchors and handles…", ["Anker und Griffe suchen…", "앵커와 핸들 검색…", "アンカーとハンドルを検索…", "搜索锚点和控制柄…"]),
++    ("No matching anchors", ["Keine passenden Anker", "일치하는 앵커 없음", "一致するアンカーがありません", "没有匹配的锚点"]),
++    ("No modifiers", ["Keine Modifikatoren", "모디파이어 없음", "モディファイアはありません", "没有修改器"]),
++    ("Select anchor", ["Anker auswählen", "앵커 선택", "アンカーを選択", "选择锚点"]),
++    ("Toggle curve modifier", ["Kurvenmodifikator ein- oder ausschalten", "커브 모디파이어 켜기 또는 끄기", "カーブのモディファイアを切り替え", "启用或停用曲线修改器"]),
++    ("Remove curve modifier", ["Kurvenmodifikator entfernen", "커브 모디파이어 제거", "カーブのモディファイアを削除", "删除曲线修改器"]),
++    ("Invalid curve interpolation mode", ["Ungültiger Interpolationsmodus für die Kurve", "잘못된 커브 보간 모드", "カーブの補間モードが無効です", "曲线插值模式无效"]),
+     ("Fit curve", ["Kurve einpassen", "곡선 맞춤", "カーブ全体を表示", "适配曲线"]),
+     ("The clipboard has no keys for the selected channel.", ["Die Zwischenablage enthält keine Keyframes für den ausgewählten Kanal.", "클립보드에 선택한 채널의 키프레임이 없습니다.", "クリップボードに選択したチャンネルのキーがありません。", "剪贴板中没有适用于所选通道的关键帧。"]),
+     ("The hardware check requires a discrete or integrated GPU.", ["Für den Hardwaretest ist ein dedizierter oder integrierter Grafikprozessor erforderlich.", "하드웨어 검사에는 외장 또는 내장 GPU가 필요합니다.", "ハードウェアの検証には単体または内蔵の GPU が必要です。", "硬件检查需要独立或集成显卡。"]),
+diff --git a/crates/app/src/localization.rs b/crates/app/src/localization.rs
+--- a/crates/app/src/localization.rs
++++ b/crates/app/src/localization.rs
+@@ -39,6 +39,19 @@
+     }
+ }
+ const LABELS:&[(&str,&str)]=&[
++    ("Смещение по Z", "Offset along Z"),
++    ("Проекция на XY", "Project onto XY"),
++    ("Масштаб кривой", "Scale curve"),
++    ("Меш по кривой", "Mesh along curve"),
++    ("Сила проекции", "Projection strength"),
++    ("Коэффициент масштаба", "Scale factor"),
++    ("Поиск опор и ручек…", "Search anchors and handles…"),
++    ("Опоры не найдены", "No matching anchors"),
++    ("Нет модификаторов", "No modifiers"),
++    ("Выбрать опору", "Select anchor"),
++    ("Включить или выключить модификатор кривой", "Toggle curve modifier"),
++    ("Удалить модификатор кривой", "Remove curve modifier"),
++    ("Недопустимый режим интерполяции кривой", "Invalid curve interpolation mode"),
+     ("Область опутывания","Wrap region"),("Вся окружность","Full circle"),("Ширина сектора, °","Sector width, °"),
+     ("Сегменты по длине","Length segments"),("Частота плетения","Braid frequency"),("Частота присосок","Sucker frequency"),
+     ("Стороны сечения","Cross-section sides"),("Исходное","Original"),
+diff --git a/crates/app/src/modeling_palette.rs b/crates/app/src/modeling_palette.rs
+--- a/crates/app/src/modeling_palette.rs
++++ b/crates/app/src/modeling_palette.rs
+@@ -212,7 +212,10 @@
+     }
+ 
+     pub(super) fn modeling_panel_bottom(&self) -> f32 {
+-        if self.selected_curve().is_some() {return if self.right_width()-self.properties_rail_width()-32.<348. {635.}else{545.};}
++        if let Some((id,c)) = self.selected_curve() {
++            let extra = if self.right_width()-self.properties_rail_width()-32.<348. {90.} else {0.};
++            return 399.+extra+self.point_cards_height(id,c);
++        }
+         self.modeling_properties_start() + self.modeling_dock_height()
+     }
+ 
+diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_controls.rs
+--- a/crates/app/src/modifier_controls.rs
++++ b/crates/app/src/modifier_controls.rs
+@@ -865,9 +865,12 @@
+         }
+     }
+ 
+-    fn modifier_query(&self) -> &str {
++    pub(super) fn modifier_query(&self) -> &str {
++        let saved = if let Some((id,_))=self.curve_stack_context() {
++            self.curves.modifier_query.as_ref().filter(|(owner,_)| *owner==id).map_or("",|(_,q)| q.as_str())
++        } else {self.procedural.query.as_str()};
+         self.input.as_ref().filter(|i| i.purpose==Action::ModifierSearch)
+-            .map_or(self.procedural.query.as_str(), |i| i.value.as_str())
++            .map_or(saved, |i| i.value.as_str())
+     }
+ 
+     fn has_array_elements(&self)->bool {
+@@ -905,9 +908,11 @@
+             .map(|m| self.modifier_row_height(owner, m)).sum()
+     }
+     pub(super) fn modifier_page_height(&self) -> f32 {
++        if let Some((id,c))=self.curve_stack_context() {return self.curve_stack_size(id,c).0;}
+         if self.modifier_rows().is_empty() { 0. } else { self.filtered_modifier_height().clamp(36., CARD_PAGE) }
+     }
+     pub(super) fn modifier_scroll_max(&self) -> f32 {
++        if let Some((id,c))=self.curve_stack_context() {return self.curve_stack_size(id,c).1;}
+         (self.filtered_modifier_height() - CARD_PAGE).max(0.)
+     }
+ 
+@@ -933,7 +938,7 @@
+             return 219. + 76. * count as f32;
+         }
+         let curve_selector=if let Some((id,c))=self.selected_curve().filter(|(id,_)|self.modifier_context_owner()==Some(*id)) {
+-            if !self.curve_mesh_target(id) { return 226.+if c.geometry.is_some(){31.}else{0.}+self.curve_stack_height(id,c); }
++            if !self.curve_mesh_target(id) { return 273.+if c.has_mesh_output(){31.}else{0.}+self.curve_stack_size(id,c).0; }
+             31.
+         } else {0.};
+         let top = 219. + curve_selector + if self.authoring.editing.is_some() { 74. } else { 0. };
+@@ -959,7 +964,7 @@
+             return;
+         };
+         if let Some(c)=node.curve.as_ref() {
+-            if c.geometry.is_some() {
++            if c.has_mesh_output() {
+                 let half=(w-4.)*0.5;
+                 for (i,label) in ["Кривая","Меш"].into_iter().enumerate() {u.quiet_icon_button([x+i as f32*(half+4.),y,half,25.],label,Action::Curve(ui::CurveAction::ModifierTarget(i==1)),self.curve_mesh_target(node.id)==(i==1),if i==1{Icon::Object}else{Icon::Curve});}
+                 y+=31.;
+diff --git a/crates/app/src/scene_organization.rs b/crates/app/src/scene_organization.rs
+--- a/crates/app/src/scene_organization.rs
++++ b/crates/app/src/scene_organization.rs
+@@ -109,10 +109,13 @@
+ 
+     pub(super) fn scene_organization_action(&mut self, action: &Action) -> bool {
+         match action {
++            Action::SceneCurveModifierVisible(id,row) | Action::SceneCurveModifierRemove(id,row) => {
++                self.change_curve_modifier(*id,*row,matches!(action,Action::SceneCurveModifierRemove(..)));
++            }
+             Action::SceneCurveModifier(id,row)=>{
+                 if !self.node_selectable(*id) || self.editor.project.node(*id).and_then(|n|n.curve.as_ref()).is_none_or(|c|!c.modifiers.iter().any(|m|m.id==*row)){return true;}
+                 self.action(Action::Select(*id));self.curves.geometry_modifiers=None;
+-                self.curves.active_curve_modifier=Some((*id,*row));self.set_properties_tab(8);self.preferences.right_panel=true;
++                self.curves.active_curve_modifier=Some((*id,*row));self.set_properties_tab(8);self.preferences.right_panel=true;self.inspector_scroll=0.;self.reveal_curve_modifier(*id,*row);
+             }
+             Action::SceneCurveGeometry(id)=>{
+                 if !self.node_selectable(*id) {return true;}
+diff --git a/crates/app/src/scene_tree.rs b/crates/app/src/scene_tree.rs
+--- a/crates/app/src/scene_tree.rs
++++ b/crates/app/src/scene_tree.rs
+@@ -298,7 +298,7 @@
+                         if open(B::SplineModifiers){result.extend(c.modifiers.iter().filter(|m|matched(m)).map(|m|SceneEntry::CurveModifier(id,m.id,depth+1)));}
+                     }
+                 }
+-                if node.curve.as_ref().is_some_and(|c|c.geometry.is_some()) && hidden&1==0 {
++                if node.curve.as_ref().is_some_and(|c|c.has_mesh_output()) && hidden&1==0 {
+                     result.push(SceneEntry::Branch(id,B::CurveGeometry,depth));
+                     if open(B::CurveGeometry) && node.mesh.is_some() { result.push(SceneEntry::CurveGeometry(id,depth+1)); }
+                 }
+@@ -960,7 +960,9 @@
+                         let x=52.+indent;
+                         u.menu_row(r,Action::SceneCurveModifier(*node,*row),self.curves.active_curve_modifier==Some((*node,*row)) && self.surface.tab==8 && self.editor.selected==Some(*node) && !self.curve_mesh_target(*node));
+                         super::curve_tools::modifier_icon(m.kind).draw(u,[x+2.,y+4.,16.,16.],p.muted);
+-                        u.fitted_label([x+23.,y+5.,(lw-x-27.).max(1.),18.],m.kind.label(),12.,if m.enabled {p.text}else{p.muted});
++                        u.fitted_label([x+23.,y+5.,(lw-x-81.).max(1.),18.],m.kind.label(),12.,if m.enabled {p.text}else{p.muted});
++                        u.eye_button([lw-54.,y+1.,25.,23.],Action::SceneCurveModifierVisible(*node,*row),m.enabled);
++                        u.scene_close_button([lw-27.,y+1.,25.,23.],Action::SceneCurveModifierRemove(*node,*row));
+                     }
+                 }
+                 SceneEntry::CurveGeometry(node,_)=>{
+diff --git a/crates/app/src/ui.rs b/crates/app/src/ui.rs
+--- a/crates/app/src/ui.rs
++++ b/crates/app/src/ui.rs
+@@ -777,6 +777,8 @@
+     VertexSize,
+     ToolPanelTransparency,
+     ModifierSearch,
++    CurvePointSearch(u64),
++    CurvePointClear(u64),
+     RouteScroll(u64, RouteList, i8),
+     RouteListArea(u64, RouteList),
+     ModifierScroll,
+@@ -805,6 +807,8 @@
+     SceneMaterialGroupToggle(Option<u64>, u64),
+     SceneCurveGeometry(u64),
+     SceneCurveModifier(u64,u64),
++    SceneCurveModifierVisible(u64,u64),
++    SceneCurveModifierRemove(u64,u64),
+     SceneMorph(u64,Option<usize>),
+     SceneModifierExpand(u64,u64),
+     SceneMaterial(u64, u64),
+@@ -1084,6 +1088,7 @@
+             Self::MaterialSearch => Some(Self::MaterialSearchClear),
+             Self::MaterialListSearch => Some(Self::MaterialListClear),
+             Self::AssetSearch => Some(Self::AssetSearchClear),
++            Self::CurvePointSearch(id) => Some(Self::CurvePointClear(*id)),
+             Self::SearchBones => Some(Self::ClearBoneSearch),
+             _ => None,
+         }
+@@ -1102,7 +1107,7 @@
+     pub fn is_field(&self) -> bool {
+         if matches!(self, Self::Author(AuthorAction::ArrayDistance)) { return true; }
+         if matches!(self,Self::Construction(ConstructionAction::Field(_))|Self::Author(AuthorAction::SimplifyRatio|AuthorAction::MirrorField(_))) {return true;}
+-        if matches!(self, Self::Optical(_,_,OpticalEdit::Value) | Self::MeshOpacity | Self::MeshEdgeWidth | Self::VertexSize | Self::ToolPanelTransparency | Self::GridSize | Self::GridSpacing | Self::CameraEffectSearch | Self::ModifierSearch) { return true; }
++        if matches!(self, Self::Optical(_,_,OpticalEdit::Value) | Self::MeshOpacity | Self::MeshEdgeWidth | Self::VertexSize | Self::ToolPanelTransparency | Self::GridSize | Self::GridSpacing | Self::CameraEffectSearch | Self::ModifierSearch | Self::CurvePointSearch(_)) { return true; }
+         if matches!(self, Self::BoneDisplay(BoneDisplayAction::BodyColor | BoneDisplayAction::JointColor | BoneDisplayAction::Size(_))) { return true; }
+         if matches!(self,Self::Modifier(ModifierAction::Field(..))) {return true;}
+         if matches!(self,Self::Fx(FxAction::Field(_)|FxAction::Color|FxAction::KeyColor(_)|FxAction::SmokeColor)) {return true;}
+@@ -1203,7 +1208,7 @@
+             ConstructionAction::RemoveGuide=>"Удалить выбранную опору и соединить соседние участки",
+             ConstructionAction::PinGuide=>"Удерживать эту опору в исходной точке во время симуляции",
+             ConstructionAction::EditCableCurve(_)=>"Редактировать кривую этого кабеля в сцене",
+-            ConstructionAction::GuideCard(..)=>"Открыть координаты и закрепление опоры",
++            ConstructionAction::GuideCard(..)=>"Выбрать опору",
+             ConstructionAction::SelectGuide(_)=>"Выбрать соседнюю опору маршрута",
+             ConstructionAction::SwapEnds=>"Поменять начало и конец вместе с закреплением",
+             ConstructionAction::Field(16)=>"Количество витков; отрицательное значение меняет направление скручивания",
+@@ -1635,6 +1640,8 @@
+             Self::SceneDelete(_) | Self::SceneDeleteLight(..) => Some("Удалить из сцены · Ctrl+Z — отменить"),
+             Self::SceneExpand(_) => Some("Развернуть или свернуть материалы и дочерние объекты"),
+             Self::SceneCloth(_) => Some("Ткань примитива · открыть настройки"),
++            Self::SceneCurveModifierVisible(..) => Some("Включить или выключить модификатор кривой"),
++            Self::SceneCurveModifierRemove(..) => Some("Удалить модификатор кривой"),
+             Self::SceneClothVisible(_) => Some("Показать или скрыть деформацию ткани · исходный меш сохраняется"),
+             Self::SceneClothRemove(_) => Some("Снять ткань с примитива · Ctrl+Z — вернуть"),
+             Self::SceneDestruction(_) => Some("Разрушение примитива · открыть настройки"),
+@@ -4293,7 +4300,7 @@
+ 
+ impl Action {
+     fn field_padding(&self)->f32 {
+-        if matches!(self, Self::CameraEffectSearch | Self::ModifierSearch) { return 28.; }
++        if matches!(self, Self::CameraEffectSearch | Self::ModifierSearch | Self::CurvePointSearch(_)) { return 28.; }
+         if matches!(self, Self::Author(AuthorAction::Coordinate(_) | AuthorAction::RotateDegrees(_) | AuthorAction::ScaleFactor(_))) {8.} else {FIELD_PADDING}
+     }
+ }
+diff --git a/crates/app/src/workspace.rs b/crates/app/src/workspace.rs
+--- a/crates/app/src/workspace.rs
++++ b/crates/app/src/workspace.rs
+@@ -441,7 +441,7 @@
+         for n in &project.nodes {
+             if hidden&(1<<12)==0 && n.curve.as_ref().is_some_and(|c|c.modifiers.iter().any(|m|
+                 [crate::localization::Language::Russian,crate::localization::Language::English,language].into_iter().any(|l|l.text(m.kind.label()).to_lowercase().contains(&query)))) {component_matches.insert(n.id);}
+-            if geometry_query && hidden&1==0 && n.curve.as_ref().is_some_and(|c|c.geometry.is_some()){component_matches.insert(n.id);}
++            if geometry_query && hidden&1==0 && n.curve.as_ref().is_some_and(|c|c.has_mesh_output()){component_matches.insert(n.id);}
+             let modifier=hidden&(1<<12)==0 && n.modifiers.iter().any(|m|m.name.to_lowercase().contains(&query)
+                 || m.settings.kind().label().to_lowercase().contains(&query)
+                 || language.text(m.settings.kind().label()).to_lowercase().contains(&query)
+diff --git a/crates/app/src/workspace42_tests.rs b/crates/app/src/workspace42_tests.rs
+--- a/crates/app/src/workspace42_tests.rs
++++ b/crates/app/src/workspace42_tests.rs
+@@ -126,3 +126,86 @@
+     assert_eq!(a.editor.project.node(owner).unwrap().modifiers.len(),1);
+     a.action(Action::Undo);assert_eq!(a.selected_curve().unwrap().1.modifiers.len(),2);
+ }
++
++#[test]
++fn curve_point_selection_keeps_one_fixed_editor_above_a_searchable_list() {
++    let mut a=app();
++    a.curve_action(C::Create(0));
++    let owner=a.editor.selected.unwrap();
++    a.primitive_panel=None;
++    let before=a.editor.project.clone();
++    let history=a.editor.undo_len();
++    let query=Action::CurvePointSearch(owner);
++    for theme in [ui::Theme::Light,ui::Theme::Dark] {
++        for scale in [1.,2.] {
++            for width in [218.,360.] {
++                let mut u=Ui::with_theme(scale,theme,[0.,0.]);
++                a.draw_point_cards(&mut u,10.,15.,width,owner,a.selected_curve().unwrap().1);
++                let xyz=u.hits.iter().find(|h|h.action==Action::Curve(C::Field(0))).unwrap().rect;
++                let rows=u.hits.iter().filter(|h|matches!(h.action,Action::Curve(C::PointCard(..)))).collect::<Vec<_>>();
++                assert!(rows.len()>=2 && rows.iter().all(|h|h.rect[1]>xyz[1]+xyz[3]));
++                assert_eq!(u.hits.iter().filter(|h|h.action==Action::Curve(C::Field(0))).count(),1);
++                a.curve_action(C::PointCard(owner,1));
++                a.curve_action(C::PointCard(owner,1));
++                assert_eq!(a.curve_field(0).unwrap().0,a.selected_curve().unwrap().1.points[1][0]);
++            }
++        }
++    }
++    a.apply_field_value(query.clone(),"входящая").unwrap();
++    let mut u=Ui::new(1.);
++    a.draw_point_cards(&mut u,0.,0.,270.,owner,a.selected_curve().unwrap().1);
++    assert!(u.action_point(&Action::Curve(C::PointCard(owner,2))).is_some());
++    assert!(u.action_point(&Action::Curve(C::PointCard(owner,0))).is_none());
++    a.apply_field_value(query,"xyz").unwrap();
++    let mut u=Ui::new(1.);
++    a.draw_point_cards(&mut u,0.,0.,270.,owner,a.selected_curve().unwrap().1);
++    assert!(!u.hits.iter().any(|h|matches!(h.action,Action::Curve(C::PointCard(..)))));
++    assert!(u.action_point(&Action::Curve(C::Field(0))).is_some());
++    assert_eq!(a.editor.project,before);
++    assert_eq!(a.editor.undo_len(),history);
++}
++
++#[test]
++fn curve_modifier_scroll_search_and_scene_row_controls_address_their_own_targets() {
++    use poseforge_core::CurveModifierKind::{OffsetZ,Scale,Mesh};
++    let mut a=app();
++    a.curve_action(C::Create(2));
++    let owner=a.editor.selected.unwrap();
++    a.primitive_panel=None;
++    a.set_properties_tab(8);
++    for _ in 0..8 {a.curve_action(C::AddModifier(owner,OffsetZ));}
++    a.curve_action(C::AddModifier(owner,Scale));
++    a.curve_action(C::AddModifier(owner,Mesh));
++    let mesh_row=a.selected_curve().unwrap().1.modifiers.last().unwrap().id;
++    let first=a.selected_curve().unwrap().1.modifiers[0].id;
++    a.ui=a.build_ui();
++    assert!(a.ui.action_point(&Action::ModifierScroll).is_some());
++    a.set_card_list_scroll(true,0.);
++    a.ui=a.build_ui();
++    let track=a.ui.hits.iter().find(|h|h.action==Action::ModifierScroll).unwrap().rect;
++    a.mouse=[track[0]+3.,track[1]+track[3]-1.];
++    a.start_card_list_scroll(true);
++    assert!(a.procedural.scroll>0.);
++    a.drag=None; a.drag_button=None;
++    let before=a.editor.project.clone();
++    a.apply_field_value(Action::ModifierSearch,"масштаб").unwrap();
++    let u=a.build_ui();
++    assert!(u.action_point(&Action::Curve(C::ModifierRow(owner,first))).is_none());
++    assert!(u.action_point(&Action::ModifierScroll).is_none());
++    assert!(u.action_point(&Action::Curve(C::ModifierRow(owner,mesh_row-1))).is_some());
++    assert_eq!(a.editor.project,before);
++    a.curve_action(C::Create(2));
++    let other=a.editor.selected;
++    a.action(Action::SceneCurveModifierVisible(owner,mesh_row));
++    let curve=a.editor.project.node(owner).unwrap().curve.as_ref().unwrap();
++    assert!(!curve.modifiers.last().unwrap().enabled);
++    assert_eq!(a.editor.selected,other);
++    a.action(Action::SceneCurveModifierRemove(owner,first));
++    assert!(!a.editor.project.node(owner).unwrap().curve.as_ref().unwrap().modifiers.iter().any(|m|m.id==first));
++    a.action(Action::Undo);
++    assert_eq!(a.editor.project.node(owner).unwrap().curve.as_ref().unwrap().modifiers[0].id,first);
++    a.editor.project.node_mut(owner).unwrap().locked=true;
++    let saved=a.editor.project.clone();
++    a.action(Action::SceneCurveModifierRemove(owner,first));
++    assert_eq!(a.editor.project,saved);
++}
+diff --git a/crates/core/src/cable.rs b/crates/core/src/cable.rs
+--- a/crates/core/src/cable.rs
++++ b/crates/core/src/cable.rs
+@@ -277,7 +277,7 @@
+             points.push(b.to_array());
+         }
+         crate::CurveData { points, interpolation: crate::CurveInterpolation::Bezier,
+-            closed: false, resolution: 12, geometry: None, modifiers: Vec::new() }
++            ..Default::default() }
+     }
+     pub fn centers(&self) -> Result<Vec<Vec3>, CoreError> {
+         self.centerline_with_pins().map(|(points, _)| points)
+diff --git a/crates/core/src/curve_modifiers.rs b/crates/core/src/curve_modifiers.rs
+--- a/crates/core/src/curve_modifiers.rs
++++ b/crates/core/src/curve_modifiers.rs
+@@ -4,12 +4,14 @@
+ use std::collections::BTreeSet;
+ 
+ #[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq,Eq)]
+-pub enum CurveModifierKind { Smooth, Resample, Wave, Reverse }
++pub enum CurveModifierKind { Smooth, Resample, Wave, Reverse, OffsetZ, FlattenZ, Scale, Mesh }
+ impl CurveModifierKind {
+-    pub const ALL: [Self;4] = [Self::Smooth,Self::Resample,Self::Wave,Self::Reverse];
++    pub const ALL: [Self;8] = [Self::Smooth,Self::Resample,Self::Wave,Self::Reverse,Self::OffsetZ,Self::FlattenZ,Self::Scale,Self::Mesh];
+     pub fn label(self) -> &'static str { match self {
+         Self::Smooth=>"Сгладить кривую", Self::Resample=>"Равномерные точки",
+         Self::Wave=>"Волна кривой", Self::Reverse=>"Обратить направление",
++        Self::OffsetZ=>"Смещение по Z", Self::FlattenZ=>"Проекция на XY",
++        Self::Scale=>"Масштаб кривой", Self::Mesh=>"Меш по кривой",
+     }}
+ }
+ 
+@@ -24,7 +26,9 @@
+ impl CurveModifier {
+     pub fn new(id:u64,kind:CurveModifierKind)->Self {
+         let (amount,count)=match kind {CurveModifierKind::Smooth=>(0.5,2),CurveModifierKind::Resample=>(0.,32),
+-            CurveModifierKind::Wave=>(0.2,2),CurveModifierKind::Reverse=>(0.,1)};
++            CurveModifierKind::Wave=>(0.2,2),CurveModifierKind::Reverse=>(0.,1),
++            CurveModifierKind::OffsetZ=>(0.25,1), CurveModifierKind::FlattenZ=>(1.,1),
++            CurveModifierKind::Scale=>(1.25,1), CurveModifierKind::Mesh=>(0.05,8)};
+         Self{id,kind,enabled:true,amount,count}
+     }
+     pub fn fields(&self)->Vec<(u8,&'static str,f32,f32,f32,f32)> {
+@@ -34,11 +38,30 @@
+             Resample=>vec![(1,"Число точек",self.count as f32,3.,256.,1.)],
+             Wave=>vec![(0,"Амплитуда, м",self.amount,-100.,100.,0.01),(1,"Число волн",self.count as f32,1.,16.,1.)],
+             Reverse=>vec![],
++            OffsetZ=>vec![(0,"Смещение Z, м",self.amount,-1000.,1000.,0.01)],
++            FlattenZ=>vec![(0,"Сила проекции",self.amount,0.,1.,0.01)],
++            Scale=>vec![(0,"Коэффициент масштаба",self.amount,0.001,100.,0.01)],
++            Mesh=>vec![(0,"Радиус, м",self.amount,0.001,1000.,0.001),(1,"Стороны сечения",self.count as f32,3.,32.,1.)],
+         }
+     }
+     fn apply(&self,c:&mut CurveData)->Result<(),CoreError> {
+         use CurveModifierKind::*;
+         match self.kind {
++            Mesh => {
++                let base = c.geometry.unwrap_or_default();
++                c.geometry = Some(crate::CurveGeometry { profile: crate::CurveProfile::Tube,
++                    radius: self.amount, sides: self.count, ..base });
++            }
++            OffsetZ => { for p in &mut c.points { p[2] += self.amount; } }
++            FlattenZ => { for p in &mut c.points { p[2] *= 1. - self.amount; } }
++            Scale => {
++                if self.amount == 1. { return Ok(()); }
++                let first = Vec3::from(c.points[0]);
++                let (lo, hi) = c.points.iter().map(|&p| Vec3::from(p)).fold((first, first),
++                    |(lo, hi), p| (lo.min(p), hi.max(p)));
++                let center = (lo + hi) * 0.5;
++                for p in &mut c.points { *p = (center + (Vec3::from(*p) - center) * self.amount).to_array(); }
++            }
+             Reverse=>{c.reverse_direction(0);},
+             Smooth=>{
+                 if self.amount==0. {return Ok(());}
+@@ -70,7 +93,7 @@
+                         *p+=axis*(self.amount*(std::f32::consts::TAU*self.count as f32*i as f32/steps as f32).sin());
+                     }
+                 }
+-                c.points=points.into_iter().map(|p|p.to_array()).collect(); c.interpolation=I::Polyline;
++                c.points=points.into_iter().map(|p|p.to_array()).collect(); c.interpolation=I::Polyline; c.preserved_interpolation=None;
+             }
+         }
+         Ok(())
+@@ -103,6 +126,10 @@
+                 CurveModifierKind::Wave=>(-100.0..=100.0).contains(&m.amount) && (1..=16).contains(&m.count),
+                 CurveModifierKind::Resample=>(3..=MAX_CURVE_POINTS as u32).contains(&m.count),
+                 CurveModifierKind::Reverse=>true,
++                CurveModifierKind::OffsetZ=>(-1000.0..=1000.).contains(&m.amount),
++                CurveModifierKind::FlattenZ=>(0.0..=1.0).contains(&m.amount),
++                CurveModifierKind::Scale=>(0.001..=100.).contains(&m.amount),
++                CurveModifierKind::Mesh=>(0.001..=1000.).contains(&m.amount) && (3..=32).contains(&m.count),
+             };
+             if m.id==0 || !ids.insert(m.id) || !m.amount.is_finite() || !parameters_ok {return Err(invalid());}
+         }
+diff --git a/crates/core/src/curves.rs b/crates/core/src/curves.rs
+--- a/crates/core/src/curves.rs
++++ b/crates/core/src/curves.rs
+@@ -28,6 +28,12 @@
+ pub struct CurveData {
+     pub points: Vec<[f32; 3]>,
+     pub interpolation: CurveInterpolation,
++    /// Interpolation still used for the current shape until an anchor or its sampling changes.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub preserved_interpolation: Option<CurveInterpolation>,
++    /// Retain the edge mesh when later mesh operations still refer to it.
++    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
++    pub wire_output: bool,
+     pub closed: bool,
+     /// Samples per spline segment; bounded again by the total sample budget.
+     pub resolution: u32,
+@@ -38,7 +44,7 @@
+ impl Default for CurveData {
+     fn default() -> Self {
+         Self { points: vec![[-1., 0., 0.], [1., 0., 0.]], interpolation: CurveInterpolation::Smooth,
+-            closed: false, resolution: 12, geometry: None, modifiers: Vec::new() }
++            preserved_interpolation: None, wire_output: false, closed: false, resolution: 12, geometry: None, modifiers: Vec::new() }
+     }
+ }
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -84,6 +90,54 @@
+ }
+ fn invalid(message: &str) -> CoreError { CoreError::Invalid(message.into()) }
+ impl CurveData {
++    pub fn shape_interpolation(&self) -> CurveInterpolation {
++        self.preserved_interpolation.unwrap_or(self.interpolation)
++    }
++
++    pub fn set_interpolation(&mut self, target: CurveInterpolation) {
++        use CurveInterpolation::{Bezier, Polyline, Smooth};
++        if target == self.interpolation { return; }
++        let current = self.shape_interpolation();
++        if matches!((self.interpolation, target), (Smooth, Polyline) | (Polyline, Smooth)) {
++            self.preserved_interpolation = (current != target).then_some(current);
++        } else {
++            self.preserved_interpolation = None;
++            if self.interpolation == Bezier {
++                self.points = self.points.iter().step_by(3).copied().collect();
++                if self.closed { self.points.pop(); }
++            }
++            if target == Bezier {
++                let n = self.points.len();
++                let at = |i: isize| Vec3::from(self.points[if self.closed {
++                    i.rem_euclid(n as isize) as usize
++                } else { i.clamp(0, n as isize - 1) as usize }]);
++                let mut points = vec![self.points[0]];
++                for i in 0..(if self.closed { n } else { n - 1 }) {
++                    let i = i as isize;
++                    let a = at(i);
++                    let b = at(i + 1);
++                    let (left, right) = if current == Polyline {
++                        (a.lerp(b, 1. / 3.), a.lerp(b, 2. / 3.))
++                    } else {
++                        (a + (b - at(i - 1)) / 6., b - (at(i + 2) - a) / 6.)
++                    };
++                    points.extend([left.to_array(), right.to_array(), b.to_array()]);
++                }
++                self.points = points;
++            }
++        }
++        self.interpolation = target;
++    }
++
++    pub fn has_mesh_output(&self) -> bool {
++        self.wire_output || self.geometry.is_some() ||
++            self.modifiers.iter().any(|m| m.kind == crate::CurveModifierKind::Mesh)
++    }
++
++    pub fn has_surface(&self) -> bool {
++        self.geometry.is_some() || self.modifiers.iter().any(|m| m.enabled && m.kind == crate::CurveModifierKind::Mesh)
++    }
++
+     /// Recognise the four circular Bézier arcs from their geometry so circles
+     /// saved before radius editing also work, including translated and tilted ones.
+     pub fn circle_radius(&self) -> Option<f32> {
+@@ -120,6 +174,11 @@
+             || self.points.iter().flatten().any(|v| !v.is_finite() || v.abs() > 10000.) {
+             return Err(invalid("Кривая: 2–256 точек, детализация 1–64, координаты от −10000 до 10000"));
+         }
++        if let Some(held) = self.preserved_interpolation {
++            if held == self.interpolation || held == CurveInterpolation::Bezier || self.interpolation == CurveInterpolation::Bezier {
++                return Err(invalid("Недопустимый режим интерполяции кривой"));
++            }
++        }
+         if self.interpolation == CurveInterpolation::Bezier
+             && (self.points.len() < 4 || !(self.points.len() - 1).is_multiple_of(3)
+                 || (self.closed && self.points.first() != self.points.last())) {
+@@ -146,10 +205,11 @@
+     }
+     pub(crate) fn raw_samples(&self) -> Result<Vec<Vec3>, CoreError> {
+         self.validate()?;
+-        let bezier = self.interpolation == CurveInterpolation::Bezier;
++        let interpolation = self.shape_interpolation();
++        let bezier = interpolation == CurveInterpolation::Bezier;
+         let count = self.points.len();
+         let segments = if bezier { (count - 1) / 3 } else if self.closed { count } else { count - 1 };
+-        let steps = if self.interpolation == CurveInterpolation::Polyline { 1 }
++        let steps = if interpolation == CurveInterpolation::Polyline { 1 }
+             else { (self.resolution as usize).min((MAX_CURVE_SAMPLES - 1) / segments).max(1) };
+         let point = |index: isize| Vec3::from_array(self.points[if self.closed && !bezier {
+             index.rem_euclid(count as isize) as usize
+@@ -160,7 +220,7 @@
+                 let t = j as f32 / steps as f32;
+                 let p = if bezier {
+                     self.bezier_point(i, t)
+-                } else if self.interpolation == CurveInterpolation::Polyline { point(i as isize) }
++                } else if interpolation == CurveInterpolation::Polyline { point(i as isize) }
+                 else {
+                     let a = i as isize;
+                     let (p0, p1, p2, p3) = (point(a - 1), point(a), point(a + 1), point(a + 2));
+@@ -176,8 +236,22 @@
+         Ok(samples)
+     }
+     pub fn mesh(&self, id: u64, material: Option<u64>) -> Result<Mesh, CoreError> {
+-        let g = self.geometry.ok_or_else(|| invalid("Сначала добавьте геометрию кривой"))?;
+-        let centers = self.samples()?;
++        if !self.has_mesh_output() { return Err(invalid("Сначала добавьте геометрию кривой")); }
++        let evaluated = self.evaluated_curve()?;
++        let centers = evaluated.raw_samples()?;
++        let Some(g) = evaluated.geometry else {
++            let count = centers.len() - usize::from(self.closed);
++            let mut mesh = Mesh { id, name: "Геометрия кривой".into(), material,
++                vertices: centers.iter().take(count).map(|p| Vertex { position: p.to_array(), ..Default::default() }).collect::<Vec<_>>().into(),
++                indices: Default::default(), morph_targets: Vec::new(),
++                topology: Some(MeshTopology {
++                    loose_edges: (0..centers.len()-1).map(|i| [i as u32, ((i+1)%count) as u32]).collect(),
++                    faces: Default::default(), face_materials: Default::default(), uv_seams: Vec::new(), primitive: None, smooth_normals: true,
++                }) };
++            mesh.rebuild_polygon_indices()?;
++            mesh.validate_topology()?;
++            return Ok(mesh);
++        };
+         let steps = centers.len() - 1;
+         let sides = if g.profile == CurveProfile::Tube { g.sides as usize } else { 1 };
+         if centers.len() * (sides + 1) + sides * 2 > crate::MAX_EDIT_VERTICES {
+@@ -241,27 +315,42 @@
+ impl Editor {
+     pub fn create_curve(&mut self, name: &str, curve: CurveData) -> Result<u64, CoreError> {
+         curve.samples()?;
+-        if curve.geometry.is_some() { return Err(invalid("Создайте кривую, затем добавьте геометрию")); }
++        if curve.has_mesh_output() { return Err(invalid("Создайте кривую, затем добавьте геометрию")); }
+         let id = self.project.next_id(); let mut node = Node::new(id, name); node.curve = Some(curve);
+         self.transact("Создать кривую", move |p| p.nodes.push(node))?; Ok(id)
+     }
+-    pub fn set_curve(&mut self, id: u64, curve: CurveData) -> Result<(), CoreError> {
+-        self.authoring_unlocked(id)?; curve.samples()?;
++    pub fn set_curve(&mut self, id: u64, mut curve: CurveData) -> Result<(), CoreError> {
++        self.authoring_unlocked(id)?;
+         let node = self.project.node(id).ok_or(CoreError::MissingNode(id))?;
+         if node.curve.is_none() || node.skin.is_some() { return Err(invalid("Выберите кривую без скелетной привязки")); }
+-        if node.curve.as_ref() == Some(&curve) { return Ok(()); }
++        let previous = node.curve.as_ref().unwrap();
++        let same_controls = curve.points == previous.points && curve.closed == previous.closed && curve.resolution == previous.resolution;
++        if !same_controls && curve.interpolation == previous.interpolation && curve.modifiers == previous.modifiers
++            && curve.preserved_interpolation == previous.preserved_interpolation {
++            curve.preserved_interpolation = None;
++        }
++        if !curve.has_mesh_output() && previous.modifiers.iter().any(|m| m.kind == crate::CurveModifierKind::Mesh)
++            && (!node.modifiers.is_empty() || !node.material_layers.is_empty() || node.physics.is_some() || node.fluid.is_some() || node.destruction.is_some()) {
++            curve.wire_output = true;
++        }
++        if previous == &curve { return Ok(()); }
++        if same_controls && curve.shape_interpolation() == previous.shape_interpolation()
++            && curve.geometry == previous.geometry && curve.modifiers == previous.modifiers && curve.wire_output == previous.wire_output {
++            curve.validate()?;
++            return self.transact("Изменить кривую", move |p| p.node_mut(id).unwrap().curve = Some(curve));
++        }
+         let old_mesh = node.mesh;
+         let source = node.mesh.and_then(|m| self.project.mesh(m));
+         let mesh_id = source.filter(|m| !self.project.nodes.iter().any(|n| n.id != id && n.mesh == Some(m.id)))
+             .map_or_else(|| self.project.next_id(), |m| m.id);
+         let material_id = source.map(|m| m.material).unwrap_or(Some(self.project.next_id().max(mesh_id + 1)));
+-        let mesh = if curve.geometry.is_some() {
++        let mesh = if curve.has_mesh_output() {
+             let mut mesh=curve.mesh(mesh_id,material_id)?;
+             if let Some((old,new))=source.and_then(|m|m.topology.as_ref()).zip(mesh.topology.as_mut()) {
+                 if old.faces==new.faces {new.face_materials.clone_from(&old.face_materials);}
+             }
+             Some(mesh)
+-        } else {None};
++        } else { curve.samples()?; None };
+         self.transact("Изменить кривую", move |p| {
+             if let Some(mesh) = mesh {
+                 if let Some(id) = material_id.filter(|id| p.material(*id).is_none()) {
+diff --git a/crates/core/src/document.rs b/crates/core/src/document.rs
+--- a/crates/core/src/document.rs
++++ b/crates/core/src/document.rs
+@@ -1101,7 +1101,7 @@
+             }
+             if let Some(curve) = &n.curve {
+                 curve.validate()?;
+-                if curve.geometry.is_some() != n.mesh.is_some() || n.skin.is_some() || n.camera.is_some() || n.is_joint {
++                if curve.has_mesh_output() != n.mesh.is_some() || n.skin.is_some() || n.camera.is_some() || n.is_joint {
+                     return Err(invalid("Кривая: геометрия должна соответствовать объекту; скелет и камера не поддерживаются"));
+                 }
+             }
+diff --git a/crates/core/tests/cable_profiles.rs b/crates/core/tests/cable_profiles.rs
+--- a/crates/core/tests/cable_profiles.rs
++++ b/crates/core/tests/cable_profiles.rs
+@@ -58,6 +58,7 @@
+             sides: s.sides,
+             ..Default::default()
+         }),
++        ..Default::default()
+     }
+     .mesh(2, None)
+     .unwrap();
+diff --git a/crates/core/tests/curves.rs b/crates/core/tests/curves.rs
+--- a/crates/core/tests/curves.rs
++++ b/crates/core/tests/curves.rs
+@@ -192,3 +192,86 @@
+     let start=circle.samples().unwrap()[0];circle.add_curve_modifier(CurveModifierKind::Reverse).unwrap();
+     let points=circle.samples().unwrap(); assert_eq!(points.len(),10);assert_eq!(points[0],start);assert_eq!(points.last(),Some(&start));
+ }
++
++#[test]
++fn switching_path_modes_preserves_exact_samples_and_mesh_until_an_anchor_changes() {
++    use CurveInterpolation::{Polyline, Smooth};
++    for (from,to) in [(Polyline,Smooth),(Smooth,Polyline)] {
++        for closed in [false,true] {
++            let mut editor=Editor::new(Project::default());
++            let mut c=CurveData { points:vec![[-1.,0.,0.],[0.,2.,0.],[2.,0.,1.],[3.,1.,0.]],
++                interpolation:from, closed, ..Default::default() };
++            let id=editor.create_curve("Path",c.clone()).unwrap();
++            c.geometry=Some(Default::default());
++            editor.set_curve(id,c.clone()).unwrap();
++            let original=c.samples().unwrap();
++            let mesh=editor.project.node(id).unwrap().mesh.unwrap();
++            let vertices=editor.project.mesh(mesh).unwrap().vertices.clone();
++            c.set_interpolation(to);
++            editor.set_curve(id,c.clone()).unwrap();
++            assert_eq!(c.samples().unwrap(),original);
++            assert!(editor.project.mesh(mesh).unwrap().vertices.shares_storage(&vertices));
++            c.set_interpolation(from);
++            assert_eq!(c.preserved_interpolation,None);
++            c.set_interpolation(to);
++            let restored: CurveData=serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
++            assert_eq!(restored.samples().unwrap(),original);
++            let before=editor.undo_len();
++            editor.set_curve(id,restored.clone()).unwrap();
++            assert_eq!(editor.undo_len(),before);
++            c.points[1][1]+=0.5;
++            editor.set_curve(id,c.clone()).unwrap();
++            let edited=editor.project.node(id).unwrap().curve.as_ref().unwrap();
++            assert_eq!(edited.preserved_interpolation,None);
++            c.preserved_interpolation=None;
++            assert_eq!(edited.samples().unwrap(),c.samples().unwrap());
++            assert!(editor.undo());
++            assert_eq!(editor.project.node(id).unwrap().curve.as_ref().unwrap().samples().unwrap(),original);
++            assert!(editor.redo());
++            assert_eq!(editor.project.node(id).unwrap().curve.as_ref().unwrap(),&c);
++        }
++    }
++}
++
++#[test]
++fn curve_mesh_output_retains_source_points_and_downstream_modifiers_while_disabled() {
++    use CurveModifierKind::{FlattenZ,Mesh as Sweep,OffsetZ,Scale};
++    let mut editor=Editor::new(Project::default());
++    let mut c=CurvePreset::Line.curve();
++    let controls=c.points.clone();
++    let owner=editor.create_curve("Curve",c.clone()).unwrap();
++    c.add_curve_modifier(OffsetZ).unwrap();
++    assert!(c.samples().unwrap().iter().all(|p|p.z==0.25));
++    c.add_curve_modifier(FlattenZ).unwrap();
++    assert!(c.samples().unwrap().iter().all(|p|p.z==0.));
++    c.add_curve_modifier(Scale).unwrap();
++    assert!(c.samples().unwrap()[0].x < controls[0][0]);
++    let row=c.add_curve_modifier(Sweep).unwrap();
++    c.modifiers.last_mut().unwrap().count=6;
++    assert_eq!(c.points,controls);
++    editor.set_curve(owner,c.clone()).unwrap();
++    let mesh=editor.project.node(owner).unwrap().mesh.unwrap();
++    let before=editor.project.mesh(mesh).unwrap().clone();
++    assert_eq!(before.face_count(),8);
++    editor.add_modifier(owner,ModifierKind::Mirror).unwrap();
++    let stack=editor.project.node(owner).unwrap().modifiers.clone();
++    c.modifiers.last_mut().unwrap().enabled=false;
++    editor.set_curve(owner,c.clone()).unwrap();
++    assert!(!c.has_surface());
++    let wire=editor.project.mesh(mesh).unwrap();
++    assert!(wire.indices.is_empty());
++    assert_eq!(wire.topology.as_ref().unwrap().loose_edges,vec![[0,1]]);
++    assert_eq!(wire.material,before.material);
++    assert_eq!(editor.project.node(owner).unwrap().modifiers,stack);
++    editor.project.validate().unwrap();
++    c.modifiers.last_mut().unwrap().enabled=true;
++    editor.set_curve(owner,c.clone()).unwrap();
++    assert_eq!(editor.project.mesh(mesh).unwrap(),&before);
++    let baked=c.apply_curve_modifier(row).unwrap();
++    assert_eq!(baked.mesh(mesh,before.material).unwrap(),before);
++    assert!(baked.modifiers.is_empty());
++    c.modifiers.pop();
++    editor.set_curve(owner,c).unwrap();
++    assert_eq!(editor.project.node(owner).unwrap().modifiers,stack);
++    assert!(editor.project.mesh(mesh).unwrap().indices.is_empty());
++}
+diff --git a/crates/io/tests/curves.rs b/crates/io/tests/curves.rs
+--- a/crates/io/tests/curves.rs
++++ b/crates/io/tests/curves.rs
+@@ -49,3 +49,25 @@
+     assert!(!node.shadow_only && node.visible && node.render_visible);
+     assert_eq!(std::fs::read(path).unwrap(), bytes, "migration must not rewrite the input file");
+ }
++
++#[test]
++fn a_saved_curve_reopens_in_its_selected_edit_mode_with_the_original_contour() {
++    let dir=tempfile::tempdir().unwrap();
++    let path=dir.path().join("preserved.3dart");
++    let mut editor=Editor::new(Project::default());
++    let mut curve=CurvePreset::Rectangle.curve();
++    let id=editor.create_curve("Corners",curve.clone()).unwrap();
++    let shape=curve.samples().unwrap();
++    curve.set_interpolation(CurveInterpolation::Smooth);
++    curve.add_curve_modifier(CurveModifierKind::Mesh).unwrap();
++    editor.set_curve(id,curve).unwrap();
++    save_project(&editor.project,&path).unwrap();
++    let restored=load_project(&path).unwrap();
++    assert_eq!(restored,editor.project);
++    let c=restored.node(id).unwrap().curve.as_ref().unwrap();
++    assert_eq!(c.interpolation,CurveInterpolation::Smooth);
++    assert_eq!(c.samples().unwrap(),shape);
++    let legacy: CurveData=serde_json::from_str(r#"{"points":[[0,0,0],[1,1,1]],"interpolation":"Smooth"}"#).unwrap();
++    assert_eq!(legacy.preserved_interpolation,None);
++    assert!(!legacy.has_mesh_output());
++}
+diff --git a/crates/render/src/fx_interactions.rs b/crates/render/src/fx_interactions.rs
+--- a/crates/render/src/fx_interactions.rs
++++ b/crates/render/src/fx_interactions.rs
+@@ -177,7 +177,12 @@
+         for v in [settings.height,settings.width,settings.source_radius,settings.field_influence,settings.drift[0],settings.drift[1]] {v.to_bits().hash(&mut hasher);}
+         match &source {
+             Some(Source::Mesh(key))=>key.hash(&mut hasher),Some(Source::Curve(curve,matrix))=>{
+-                matrix_hash(*matrix,&mut hasher);curve.closed.hash(&mut hasher);(curve.interpolation as u8).hash(&mut hasher);curve.resolution.hash(&mut hasher);
++                matrix_hash(*matrix,&mut hasher);curve.closed.hash(&mut hasher);(curve.shape_interpolation() as u8).hash(&mut hasher);curve.resolution.hash(&mut hasher);
++                for modifier in curve.modifiers.iter().filter(|m| m.enabled) {
++                    (modifier.kind as u8).hash(&mut hasher);
++                    modifier.amount.to_bits().hash(&mut hasher);
++                    modifier.count.hash(&mut hasher);
++                }
+                 for point in &curve.points {point.map(f32::to_bits).hash(&mut hasher);}
+             },None=>{}
+         }

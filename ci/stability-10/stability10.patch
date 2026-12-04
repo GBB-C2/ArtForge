@@ -1,0 +1,935 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,4 +1,12 @@
+ # 3D Artwork — изменения
++
++## 0.48.3 · Stability 10
++
++- У «Волны кривой» можно менять фазу от −180° до +180°. Концы открытой кривой и начальная точка петли остаются на месте.
++- Исправлено направление лицевой стороны лент. При открытии старого проекта редактор исправляет созданную по кривой ленту, сохраняя её UV и материалы граней.
++- Изменение параметров выключенного модификатора сохраняет готовую геометрию. При построении труб и лент редактор заранее выделяет память, а профиль поперечного сечения вычисляет один раз.
++- Кнопка копирования в карточке эффекта камеры вставляет копию сразу за оригиналом. Она сохраняет значения всех параметров и состояние видимости.
++- На границе списка эффектов колесо продолжает прокручивать панель свойств. Список рассчитывает позиции строк и номера копий за один проход по отобранным эффектам.
+ 
+ ## 0.48.3 · Stability 9
+ 
+diff --git a/START_HERE_RU.md b/START_HERE_RU.md
+--- a/START_HERE_RU.md
++++ b/START_HERE_RU.md
+@@ -23,7 +23,7 @@
+ 
+ Запустите **BUILD_WINDOWS.cmd** в распакованной папке. Понадобятся Rust 1.99.1, MSVC с Windows SDK и графический драйвер. Скрипт выполняет тесты Rust, проверяет шейдеры, открывает пример проекта и выполняет самопроверку. Затем программа рендерит пробный кадр 128 × 96 на встроенном или дискретном GPU.
+ 
+-После успешной проверки в `dist` появится `3D-Artwork-0.48.3-Stability-9-Windows-x64.zip`. Внутри находятся `3DArtWork.exe`, контрольная сумма, `BUILD.txt`, пробный кадр и журнал с названием адаптера. При ошибке сборка останавливается и сообщает, какая проверка прервала выпуск. Для выборочного запуска доступны параметры `-Verify` и `-GpuCheck` у `scripts/build-release.ps1`.
++После успешной проверки в `dist` появится `3D-Artwork-0.48.3-Stability-10-Windows-x64.zip`. Внутри находятся `3DArtWork.exe`, контрольная сумма, `BUILD.txt`, пробный кадр и журнал с названием адаптера. При ошибке сборка останавливается и сообщает, какая проверка прервала выпуск. Для выборочного запуска доступны параметры `-Verify` и `-GpuCheck` у `scripts/build-release.ps1`.
+ 
+ ## Первые шаги
+ 
+@@ -32,6 +32,8 @@
+ - Выберите объект в сцене, чтобы открыть его свойства справа.
+ - Вкладка **Модификаторы** — добавить зеркало, массив, подразделение или толщину.
+ - Строки модификаторов можно переставлять и переносить на другой меш; **Ctrl + перенос** создаёт копию.
++
++В карточке «Волна кривой» меняйте фазу, чтобы сдвинуть гребни вдоль пути. Концы открытой кривой остаются на месте. В свойствах камеры кнопка с двумя листами рядом с глазом копирует эффект вместе с его настройками.
+ 
+ | Действие | Клавиши |
+ |---|---|
+diff --git a/crates/app/src/camera_effect_controls.rs b/crates/app/src/camera_effect_controls.rs
+--- a/crates/app/src/camera_effect_controls.rs
++++ b/crates/app/src/camera_effect_controls.rs
+@@ -8,6 +8,21 @@
+ const LIST_HEIGHT: f32 = 280.;
+ const SETTINGS_ROW: f32 = 72.;
+ const DETAIL_ROW: f32 = 34.;
++
++struct EffectRow {
++    field: usize,
++    title: std::borrow::Cow<'static, str>,
++    top: f32,
++    height: f32,
++}
++
++#[derive(Default)]
++struct EffectListLayout {
++    rows: Vec<EffectRow>,
++    count: usize,
++    height: f32,
++    scroll_max: f32,
++}
+ 
+ #[derive(Default)]
+ pub(super) struct State {
+@@ -367,6 +382,59 @@
+         }
+     }
+ 
++    #[test]
++    fn copy_button_duplicates_settings_in_one_undo_step_and_localizes_numbered_rows() {
++        let mut a = app();
++        let id = a.selected_camera_id().unwrap();
++        let field = CameraEffects::SPLIT_TONE;
++        a.action(Action::CameraTool(C::AddEffect(field)));
++        a.apply_field_value(Action::CameraNumber(53), "273").unwrap();
++        a.inspector_scroll = a.inspector_max_scroll();
++        a.ui = a.build_ui();
++        let before = a.editor.project.clone();
++        let undo = a.editor.undo_len();
++        a.mouse = a.ui.action_point(&Action::CameraEffect(id,C::DuplicateEffect(field))).unwrap();
++        a.click_ui_control();
++        let copy = a.selected_camera_effect().unwrap();
++        assert_ne!(copy, field);
++        assert_eq!(a.editor.undo_len(),undo+1);
++        let (_, effects) = a.selected_camera_effects().unwrap();
++        assert_eq!(effects.field(CameraEffectDetails::fields(copy).start).unwrap().0,273.);
++        a.preferences.language = crate::localization::Language::English;
++        a.camera_effects.query = "TONING · 2".into();
++        let layout = a.camera_effect_layout();
++        assert_eq!(layout.rows.len(),1);
++        assert_eq!((layout.rows[0].field,layout.rows[0].title.as_ref()),(copy,"Split toning · 2"));
++        assert_eq!(layout.scroll_max,0.);
++        assert!(a.editor.undo());
++        assert_eq!(a.editor.project,before);
++        a.editor.project.node_mut(id).unwrap().locked = true;
++        a.action(Action::CameraEffect(id,C::DuplicateEffect(field)));
++        assert_eq!(a.selected_camera_effects().unwrap().1.ordered_fields().count(),1);
++    }
++
++    #[test]
++    fn effect_wheel_hands_off_to_the_inspector_at_both_ends() {
++        let mut a = app();
++        for field in 4..=10 { a.action(Action::CameraTool(C::AddEffect(field))); }
++        a.camera_effects.scroll = 0.;
++        a.inspector_scroll = a.inspector_max_scroll();
++        a.ui = a.build_ui();
++        let track = a.ui.hits.iter().find(|h|h.action==Action::CameraEffectScroll).unwrap().rect;
++        a.mouse = [track[0]+2.,track[1]+track[3]*0.5];
++        let outer = a.inspector_scroll;
++        assert!(outer > 0.);
++        assert!(!a.card_list_wheel(1.));
++        a.scroll(1.);
++        assert!(a.inspector_scroll < outer);
++        a.inspector_scroll = outer;
++        a.ui = a.build_ui();
++        assert!(a.card_list_wheel(-1.));
++        assert!(a.camera_effects.scroll > 0.);
++        a.camera_effects.scroll = a.camera_effect_scroll_max();
++        assert!(!a.card_list_wheel(-1.));
++    }
++
+     fn row_rect(a: &mut App, id: u64, field: usize, scene: bool) -> [f32; 4] {
+         a.ui = a.build_ui();
+         let area = if scene { a.scene_list_rect() } else { a.properties_content_rect() };
+@@ -561,23 +629,20 @@
+         else if index >= self.scene_scroll + page { self.scene_scroll = index + 1 - page; }
+     }
+     fn effect_rows_height(&self) -> f32 {
+-        self.selected_camera_effects().map_or(0., |(_, effects)| {
+-            if effects.ordered_fields().next().is_none() { return 0.; }
+-            (16. + self.camera_effect_fields().into_iter().map(|f| self.camera_effect_row_height(f)).sum::<f32>()).clamp(42., LIST_HEIGHT)
+-        })
++        self.camera_effect_layout().height
+     }
+     pub(super) fn camera_panel_bottom(&self) -> f32 {
+         let rows = self.effect_rows_height();
+         if rows == 0. { LIST_Y } else { LIST_Y + rows + SEARCH_FOOTER + 44. }
+     }
+-    fn camera_effect_row_height(&self, field: usize) -> f32 {
+-        let expanded = self.selected_camera_id().is_some_and(|id| self.camera_effects.expanded.contains(&(id, field)));
++    fn camera_effect_row_height(&self, id: u64, field: usize) -> f32 {
++        let expanded = self.camera_effect_expanded(id, field);
+         SETTINGS_ROW + if expanded { 28. + DETAIL_ROW * CameraEffectDetails::fields(field).len() as f32 } else { 0. }
+     }
+     fn camera_effect_settings_y(&self, field: usize) -> f32 {
+-        let before: f32 = self.camera_effect_fields().into_iter().take_while(|&f| f != field)
+-            .map(|f| self.camera_effect_row_height(f)).sum();
+-        LIST_Y + 8. + before - self.camera_effects.scroll.min(self.camera_effect_scroll_max())
++        let layout = self.camera_effect_layout();
++        let top = layout.rows.iter().find(|row| row.field == field).map_or(0., |row| row.top);
++        LIST_Y + 8. + top - self.camera_effects.scroll.min(layout.scroll_max)
+     }
+     fn reveal_camera_effect_y(&mut self, raw_y: f32, height: f32) {
+         let top=LIST_Y+8.; let bottom=LIST_Y+self.effect_rows_height()-8.;
+@@ -598,13 +663,14 @@
+     }
+ 
+     pub(super) fn camera_effect_action(&mut self, action: C) -> bool {
+-        if !matches!(action, C::ExpandEffect(_) | C::AddEffect(_) | C::SelectEffect(_) | C::ToggleEffect(_) | C::RemoveEffect(_) | C::MoveEffect(..)) { return false; }
++        if !matches!(action, C::ExpandEffect(_) | C::AddEffect(_) | C::DuplicateEffect(_) | C::SelectEffect(_) | C::ToggleEffect(_) | C::RemoveEffect(_) | C::MoveEffect(..)) { return false; }
+         if let Some(id) = self.selected_camera_id() { self.camera_effect_node_action(id, action); }
+         true
+     }
+     pub(super) fn camera_effect_node_action(&mut self, id: u64, action: C) -> bool {
+         let (C::ExpandEffect(field)
+         | C::AddEffect(field)
++        | C::DuplicateEffect(field)
+         | C::SelectEffect(field)
+         | C::ToggleEffect(field)
+         | C::RemoveEffect(field)
+@@ -628,7 +694,7 @@
+                 self.camera_effects.selection = Some(key);
+                 self.camera_effects.in_scene = false;
+                 self.camera_effects.focused = true;
+-                let height = self.camera_effect_row_height(field);
++                let height = self.camera_effect_row_height(id, field);
+                 self.reveal_camera_effect_y(self.camera_effect_settings_y(field), height);
+                 self.redraw();
+             }
+@@ -641,11 +707,13 @@
+             return true;
+         }
+         let before = effects;
++        let creates_row = matches!(action, C::AddEffect(_) | C::DuplicateEffect(_));
+         let mut field = field;
+         let old_index = before.ordered_fields().position(|f| f == field).unwrap_or(0);
+         match action {
+-            C::AddEffect(_) => {
+-                match effects.add(field) {
++            C::AddEffect(_) | C::DuplicateEffect(_) => {
++                let result = if matches!(action, C::DuplicateEffect(_)) { effects.duplicate(field) } else { effects.add(field) };
++                match result {
+                     Ok(instance) => field = instance,
+                     Err(error) => { self.status = error.to_string(); return true; }
+                 }
+@@ -680,7 +748,7 @@
+         if matches!(action, C::RemoveEffect(_)) { self.camera_effects.expanded.remove(&(id, field)); }
+         // Eye/delete on another camera must not steal the current selection.
+         if self.selected_camera_id() != Some(id) { self.update_dirty(); self.redraw(); return true; }
+-        if effects.ordered_fields().next().is_none() || matches!(action, C::AddEffect(_)) && !self.camera_effect_fields().contains(&field) {
++        if effects.ordered_fields().next().is_none() || creates_row && !self.camera_effect_fields().contains(&field) {
+             self.camera_effects.query.clear();
+             self.camera_effects.scroll = 0.;
+         }
+@@ -693,7 +761,7 @@
+         if action == C::SelectEffect(field) {
+             self.camera_effects.in_scene = self.preferences.left_panel && ui::contains(self.scene_list_rect(), self.mouse);
+         }
+-        if matches!(action, C::AddEffect(_)) {
++        if creates_row {
+             self.camera_effects.in_scene = false;
+             self.scene_tools.material_expanded.insert(id);
+             self.collapsed.remove(&id);
+@@ -701,10 +769,8 @@
+         self.dropdown_focus = None;
+         self.inspector_scroll = self.inspector_scroll.min(self.inspector_max_scroll());
+         if let Some(selected) = self.selected_camera_effect() {
+-            if matches!(action, C::AddEffect(_)) || action == C::SelectEffect(field) && self.camera_effects.in_scene {
+-                self.reveal_camera_effect_y(self.camera_effect_settings_y(selected), self.camera_effect_row_height(selected));
+-            } else if !self.camera_effects.in_scene {
+-                self.reveal_camera_effect_y(self.camera_effect_settings_y(selected), self.camera_effect_row_height(selected));
++            if creates_row || action == C::SelectEffect(field) || !self.camera_effects.in_scene {
++                self.reveal_camera_effect_y(self.camera_effect_settings_y(selected), self.camera_effect_row_height(id, selected));
+             }
+         }
+         self.status = if matches!(action, C::RemoveEffect(_)) {
+@@ -749,7 +815,7 @@
+         if !matches!(
+             self.ui.hit(self.mouse),
+             Some(Action::CameraTool(
+-                C::SelectEffect(_) | C::AddEffect(_) | C::ToggleEffect(_) | C::RemoveEffect(_) | C::MoveEffect(..)
++                C::SelectEffect(_) | C::AddEffect(_) | C::DuplicateEffect(_) | C::ToggleEffect(_) | C::RemoveEffect(_) | C::MoveEffect(..)
+             )) | Some(Action::CameraEffect(..)) | Some(Action::DropdownOpen(DropdownKind::CameraEffectAdd))
+         ) {
+             self.camera_effects.focused = false;
+@@ -841,19 +907,46 @@
+         self.input.as_ref().filter(|i|i.purpose==Action::CameraEffectSearch).map_or(self.camera_effects.query.as_str(),|i|i.value.as_str())
+     }
+     fn camera_effect_fields(&self) -> Vec<usize> {
+-        let query=self.camera_effect_query().trim().to_lowercase();
+-        self.selected_camera_effects().map_or(Vec::new(),|(_,e)|e.ordered_fields()
+-            .filter(|f| query.is_empty() || self.preferences.language.text(&e.instance_label(*f)).to_lowercase().contains(&query)).collect())
++        self.camera_effect_layout().rows.into_iter().map(|row| row.field).collect()
++    }
++
++    fn camera_effect_layout(&self) -> EffectListLayout {
++        self.selected_camera_effects().map_or_else(EffectListLayout::default,
++            |(id, effects)| self.layout_camera_rows(id, &effects))
++    }
++
++    fn layout_camera_rows(&self, id: u64, effects: &CameraEffects) -> EffectListLayout {
++        let order: Vec<_> = effects.ordered_fields().collect();
++        if order.is_empty() { return EffectListLayout::default(); }
++        let count = order.len();
++        let query = self.camera_effect_query().trim().to_lowercase();
++        let mut totals = [0; CameraEffects::COUNT];
++        let mut ordinals = [0; CameraEffects::COUNT];
++        for &field in &order { totals[CameraEffects::index(field).unwrap()] += 1; }
++        let mut rows = Vec::with_capacity(count);
++        let mut top = 0.;
++        for field in order {
++            let kind = CameraEffects::index(field).unwrap();
++            ordinals[kind] += 1;
++            let name = self.preferences.language.text(CameraEffects::LABELS[kind]);
++            let title = if totals[kind] > 1 { format!("{name} · {}", ordinals[kind]).into() } else { name };
++            if !query.is_empty() && !title.to_lowercase().contains(&query) { continue; }
++            let height = self.camera_effect_row_height(id, field);
++            rows.push(EffectRow { field, title, top, height });
++            top += height;
++        }
++        let height = (16. + top).clamp(42., LIST_HEIGHT);
++        EffectListLayout { rows, count, height, scroll_max: (top + 16. - height).max(0.) }
+     }
+     pub(super) fn camera_effect_scroll_max(&self) -> f32 {
+-        let height: f32 = self.camera_effect_fields().into_iter().map(|f| self.camera_effect_row_height(f)).sum();
+-        (height - (self.effect_rows_height() - 16.).max(0.)).max(0.)
++        self.camera_effect_layout().scroll_max
+     }
+     fn card_list_metrics(&self, modifiers: bool) -> (Action, f32, f32, f32) {
+         if modifiers {
+             (Action::ModifierScroll, self.procedural.scroll, self.modifier_scroll_max(), self.modifier_page_height())
+         } else {
+-            (Action::CameraEffectScroll, self.camera_effects.scroll, self.camera_effect_scroll_max(), self.effect_rows_height()-16.)
++            let layout = self.camera_effect_layout();
++            (Action::CameraEffectScroll, self.camera_effects.scroll, layout.scroll_max, (layout.height-16.).max(0.))
+         }
+     }
+ 
+@@ -863,7 +956,7 @@
+     }
+ 
+     pub(super) fn card_list_wheel(&mut self, delta: f32) -> bool {
+-        if self.has_modal() || self.drag.is_some() { return false; }
++        if self.has_modal() || self.drag.is_some() || !delta.is_finite() { return false; }
+         let modifiers=self.surface.tab==8;
+         let action=if modifiers {Action::ModifierScroll} else {Action::CameraEffectScroll};
+         let Some(track)=self.ui.hits.iter().find(|h|h.action==action).map(|h|h.rect) else {return false;};
+@@ -871,7 +964,7 @@
+         if !ui::contains(area,self.mouse) {return false;}
+         let (_,value,max,_) = self.card_list_metrics(modifiers);
+         let next=(value-delta*36.).clamp(0.,max);
+-        if modifiers && value==next {return false;}
++        if value==next {return false;}
+         self.set_card_list_scroll(modifiers,next);
+         self.redraw();
+         true
+@@ -906,34 +999,41 @@
+         } else {
+             u.disabled_button([x, 1154., width, 30.], "Добавить эффект…");
+         }
+-        if effects.ordered_fields().next().is_none() { return; }
+-        let rows_height = self.effect_rows_height();
++        let layout = self.layout_camera_rows(id, &effects);
++        if layout.count == 0 { return; }
++        let rows_height = layout.height;
+         let panel_width = width;
+         let left = x;
+         u.surface([x, LIST_Y, width, rows_height + SEARCH_FOOTER], p.bg);
+-        let maximum = self.camera_effect_scroll_max();
++        let maximum = layout.scroll_max;
+         let start = (u.rects.len(), u.texts.len(), u.hits.len());
+         let x = x+8.;
+         let width = width - if maximum > 0. { 30. } else { 16. };
+-        let fields = self.camera_effect_fields();
+-        if fields.is_empty() {
++        if layout.rows.is_empty() {
+             u.fitted_label([x, LIST_Y+12., width, 22.], "Эффекты не найдены", 11., p.muted);
+         }
+-        let mut y = LIST_Y + 8. - self.camera_effects.scroll.min(self.camera_effect_scroll_max());
+-        for field in fields {
++        let selected = self.camera_effects.focused.then(|| self.selected_camera_effect()).flatten();
++        let top = LIST_Y + 8. - self.camera_effects.scroll.min(maximum);
++        for row in layout.rows {
++            let field = row.field;
++            let y = top + row.top;
++            let row_height = row.height;
++            if y >= LIST_Y + rows_height { break; }
++            if y + row_height <= LIST_Y { continue; }
+             let expanded = self.camera_effect_expanded(id, field);
+-            let row_height = self.camera_effect_row_height(field);
+-            if y >= LIST_Y + rows_height { break; }
+-            if y + row_height <= LIST_Y { y += row_height; continue; }
+             let header = [x+2., y+2., width-4., 26.];
+             let on = effects.enabled && effects.effect_enabled(field);
+             let color = if on { p.text } else { p.muted };
+-            let tint = if self.camera_effects.focused && self.camera_effect_selected(id,field) { p.accent } else { color };
++            let tint = if selected == Some(field) { p.accent } else { color };
+             u.hits.push(ui::Hit { rect:[x,y-3.,width,row_height], action:Action::CameraEffectDrop(id,field) });
+             u.stack_card([x, y, width, row_height-6.], Icon::camera_effect(field), tint, expanded,
+                 Action::CameraEffect(id, C::SelectEffect(field)), Action::CameraEffect(id, C::ExpandEffect(field)));
+             for dy in [12.,16.] { u.rect([x+47.,y+dy,8.,1.],p.muted); }
+-            u.fitted_label([x+59., y+7., (width-121.).max(1.), 18.], &effects.instance_label(field), 12., color);
++            u.raw_fitted_label([x+59., y+7., (width-149.).max(1.), 18.], &row.title, 12., color);
++            let copy = [header[0] + header[2] - 86., header[1] + 1., 26., header[3] - 2.];
++            if editable && layout.count < CameraEffects::STACK_LIMIT {
++                u.quiet_icon_button(copy, "", Action::CameraEffect(id, C::DuplicateEffect(field)), false, Icon::Copy);
++            } else { u.disabled_icon_button(copy, "", Icon::Copy); }
+             self.draw_camera_effect_buttons(u, header, id, field, on);
+             let details = CameraEffectDetails::fields(field).take(if expanded { usize::MAX } else { 0 });
+             let controls = std::iter::once(field).chain(details);
+@@ -953,7 +1053,6 @@
+                     u.quiet_button(r,caption,Action::CameraEffect(id,C::MoveEffect(field,step)),false);
+                 }
+             }
+-            y += row_height;
+         }
+         clip_scrolled(u,start,[x, LIST_Y+4., width, rows_height-8.],0.);
+         if maximum > 0. {
+diff --git a/crates/app/src/curve_controls.rs b/crates/app/src/curve_controls.rs
+--- a/crates/app/src/curve_controls.rs
++++ b/crates/app/src/curve_controls.rs
+@@ -231,6 +231,10 @@
+ 
+     fn point_list_metrics(&self, id: u64, curve: &CurveData) -> (f32, f32, f32) {
+         let rows = self.point_rows(id,curve);
++        self.point_metrics_for_rows(id, curve, &rows)
++    }
++
++    fn point_metrics_for_rows(&self, id: u64, curve: &CurveData, rows: &[usize]) -> (f32, f32, f32) {
+         let full = rows.len().max(1) as f32 * 32.;
+         let page = full.min(POINTS_PER_PAGE as f32 * 32.);
+         let maximum = full - page;
+@@ -320,12 +324,12 @@
+     pub(super) fn draw_point_cards(&self, u: &mut Ui, x: f32, top: f32, w: f32, id: u64, curve: &CurveData) {
+         let p = u.palette();
+         let selected = self.curves.point.min(curve.points.len()-1);
+-        let (offset, maximum, page) = self.point_list_metrics(id,curve);
+         let rows = self.point_rows(id,curve);
++        let (offset, maximum, page) = self.point_metrics_for_rows(id, curve, &rows);
+         let list = ui::RouteList::CurvePoints;
+         let bounds = [x+4., top+103., w-8., page];
+         let width = bounds[2] - if maximum > 0. { 14. } else { 0. };
+-        u.surface([x,top,w,self.point_cards_height(id,curve)],p.bg);
++        u.surface([x,top,w,108.+page],p.bg);
+         u.raw_fitted_label([x+7.,top+3.,w-14.,18.],&self.point_title(curve,selected),12.,p.text);
+         let cell = (w-22.)/3.;
+         let editable = self.node_selectable(id) && !self.scene_write_pending() && !self.editor.playing;
+diff --git a/crates/app/src/curve_tools.rs b/crates/app/src/curve_tools.rs
+--- a/crates/app/src/curve_tools.rs
++++ b/crates/app/src/curve_tools.rs
+@@ -93,7 +93,12 @@
+         let (_,_,_,lo,hi,step)=m.fields().into_iter().find(|f|f.0==field).ok_or("Недопустимый параметр")?;
+         let value=surfaces::number(text,lo,hi)?;
+         if step==1. && value.fract()!=0. {return Err("Введите целое число".into());}
+-        if field==0 {m.amount=value;}else{m.count=value as u32;}
++        match field {
++            0 => m.amount = value,
++            1 => m.count = value as u32,
++            2 if m.kind == K::Wave => m.phase_deg = value,
++            _ => return Err("Недопустимый параметр".into()),
++        }
+         self.editor.set_curve(owner,c).map_err(|e|e.to_string())?;
+         self.invalidate_geometry();self.update_dirty();self.redraw();Ok(())
+     }
+diff --git a/crates/app/src/lens_controls.rs b/crates/app/src/lens_controls.rs
+--- a/crates/app/src/lens_controls.rs
++++ b/crates/app/src/lens_controls.rs
+@@ -21,7 +21,7 @@
+     pub(super) fn lens_action(&mut self, action: C) {
+         if self.camera_effect_action(action) { return; }
+         match action {
+-            C::ExpandEffect(_) | C::AddEffect(_) | C::SelectEffect(_) | C::ToggleEffect(_) | C::RemoveEffect(_) | C::MoveEffect(..) => unreachable!(),
++            C::ExpandEffect(_) | C::AddEffect(_) | C::DuplicateEffect(_) | C::SelectEffect(_) | C::ToggleEffect(_) | C::RemoveEffect(_) | C::MoveEffect(..) => unreachable!(),
+             C::SaveView => {
+                 if self.editor.project.saved_views.len() >= 64 {
+                     self.status = "В проекте уже 64 ракурса.".into();
+diff --git a/crates/app/src/locale/translations.rs b/crates/app/src/locale/translations.rs
+--- a/crates/app/src/locale/translations.rs
++++ b/crates/app/src/locale/translations.rs
+@@ -1,6 +1,7 @@
+ //! Offline UI catalog keyed by the shared English message. Columns are de, ko, ja and zh-Hans.
+ #[rustfmt::skip]
+ pub(super) static TEXT: &[(&str, [&str; 4])] = &[
++    ("Duplicate camera effect", ["Kameraeffekt duplizieren", "카메라 효과 복제", "カメラエフェクトを複製", "复制相机效果"]),
+     ("Ribbon along curve", ["Band entlang der Kurve", "커브를 따라 리본 생성", "カーブに沿ってリボンを生成", "沿曲线生成带状网格"]),
+     ("Ribbon width, m", ["Bandbreite, m", "리본 너비, m", "リボンの幅, m", "条带宽度, m"]),
+     ("Ribbon roll, °", ["Banddrehung, °", "리본 회전, °", "リボンの回転, °", "条带旋转, °"]),
+diff --git a/crates/app/src/localization.rs b/crates/app/src/localization.rs
+--- a/crates/app/src/localization.rs
++++ b/crates/app/src/localization.rs
+@@ -39,6 +39,7 @@
+     }
+ }
+ const LABELS:&[(&str,&str)]=&[
++    ("Дублировать эффект камеры", "Duplicate camera effect"),
+     ("Лента по кривой", "Ribbon along curve"),
+     ("Ширина ленты, м", "Ribbon width, m"),
+     ("Поворот ленты, °", "Ribbon roll, °"),
+diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_controls.rs
+--- a/crates/app/src/modifier_controls.rs
++++ b/crates/app/src/modifier_controls.rs
+@@ -1016,8 +1016,9 @@
+         }
+         if node.modifiers.is_empty() { return; }
+         let top = y;
+-        let page = self.modifier_page_height();
+-        let maximum = self.modifier_scroll_max();
++        let height = self.filtered_modifier_height();
++        let page = height.clamp(36., CARD_PAGE);
++        let maximum = (height - page).max(0.);
+         let offset = self.procedural.scroll.min(maximum);
+         let query = self.modifier_query().trim().to_lowercase();
+         u.surface([x,top,w,page+16.+38.],p.bg);
+@@ -1033,7 +1034,8 @@
+             let h = card_height(modifier,expanded);
+             let y = row;
+             row += h+CARD_GAP;
+-            if y+h < top || y > top+page+16. { continue; }
++            if y > top+page+16. { break; }
++            if y+h < top { continue; }
+             let color = if modifier.enabled { p.text } else { p.muted };
+             let active = self.modifier_marked(node.id,id);
+             let toggle = Action::Modifier(M::Expand(node.id,id));
+diff --git a/crates/app/src/ui.rs b/crates/app/src/ui.rs
+--- a/crates/app/src/ui.rs
++++ b/crates/app/src/ui.rs
+@@ -373,6 +373,7 @@
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ pub enum CameraTool {
+     AddEffect(usize),
++    DuplicateEffect(usize),
+     SelectEffect(usize),
+     ToggleEffect(usize),
+     RemoveEffect(usize),
+@@ -1263,6 +1264,7 @@
+             Self::CameraEffect(_, CameraTool::ExpandEffect(_)) => Some("Раскрыть или свернуть параметры эффекта"),
+             Self::DropdownOpen(DropdownKind::CameraEffectAdd) => Some("Добавить эффект камеры · ↑/↓ и Enter · Esc — отмена"),
+             Self::CameraTool(CameraTool::AddEffect(_)) => Some("Добавить эффект в список выбранной камеры"),
++            Self::CameraTool(CameraTool::DuplicateEffect(_)) | Self::CameraEffect(_,CameraTool::DuplicateEffect(_)) => Some("Дублировать эффект камеры"),
+             Self::CameraTool(CameraTool::SelectEffect(_)) | Self::CameraEffect(_,CameraTool::SelectEffect(_)) => Some("Эффект камеры · перетащите для порядка · Alt+↑/↓ — переставить · Enter — значение · пробел — глаз"),
+             Self::CameraTool(CameraTool::MoveEffect(..)) | Self::CameraEffect(_,CameraTool::MoveEffect(..)) => Some("Переставить эффект в списке · Alt+↑/↓ · Ctrl+Z — отменить"),
+             Self::CameraEffect(_,CameraTool::ToggleEffect(_)) => Some("Включить или выключить эффект этой камеры с сохранением параметров"),
+diff --git a/crates/app/src/workspace42_tests.rs b/crates/app/src/workspace42_tests.rs
+--- a/crates/app/src/workspace42_tests.rs
++++ b/crates/app/src/workspace42_tests.rs
+@@ -236,3 +236,24 @@
+     a.action(Action::SceneCurveModifierVisible(owner, ribbon));
+     assert!(!a.selected_curve().unwrap().1.modifiers[1].enabled);
+ }
++
++#[test]
++fn curve_wave_phase_edits_resets_and_copies_through_the_inspector() {
++    let mut a = app();
++    a.curve_action(C::Create(2));
++    let owner = a.editor.selected.unwrap();
++    a.primitive_panel = None;
++    a.set_properties_tab(8);
++    a.curve_action(C::AddModifier(owner, poseforge_core::CurveModifierKind::Wave));
++    let row = a.selected_curve().unwrap().1.modifiers[0].id;
++    let field = Action::Curve(C::ModifierField(owner,row,2));
++    assert!(a.build_ui().action_point(&field).is_some());
++    a.apply_field_value(field.clone(), "-75").unwrap();
++    a.curve_action(C::ModifierCopy(owner,row));
++    let curve = a.selected_curve().unwrap().1;
++    assert_eq!(curve.modifiers[1].phase_deg,-75.);
++    assert_ne!(curve.modifiers[1].id,row);
++    a.action(Action::ResetNumber(Box::new(field.clone())));
++    assert_eq!(a.selected_curve().unwrap().1.modifiers[0].phase_deg,0.);
++    assert!(a.apply_field_value(field,"181").is_err());
++}
+diff --git a/crates/core/src/camera.rs b/crates/core/src/camera.rs
+--- a/crates/core/src/camera.rs
++++ b/crates/core/src/camera.rs
+@@ -395,6 +395,27 @@
+         self.list = Some(list);
+         Ok(id)
+     }
++    /// Insert an independent copy directly after its source, preserving all eye switches.
++    pub fn duplicate(&mut self, field: usize) -> Result<usize, CoreError> {
++        let mut following = self.ordered_fields().skip_while(|&id| id != field);
++        if following.next().is_none() {
++            return Err(CoreError::Invalid("Эффект отсутствует в списке камеры".into()));
++        }
++        let before = following.next();
++        let mut edited = *self;
++        // Adding a default row normally activates the stack. A copy inherits its state.
++        edited.enabled = true;
++        let copy = edited.add(Self::base_field(field))?;
++        let parameters = |id| std::iter::once(id).chain(crate::CameraEffectDetails::fields(id));
++        for (src, dst) in parameters(field).zip(parameters(copy)) {
++            edited.set(dst, self.field(src).expect("existing effect parameter").0)?;
++        }
++        if !self.effect_enabled(field) { edited.toggle(copy); }
++        edited.move_before(copy, before)?;
++        edited.enabled = self.enabled;
++        *self = edited;
++        Ok(copy)
++    }
+     // Preserve the image of old projects whose master switch was off. Their first
+     // eye click activates only that row, and adding a row keeps the other rows muted.
+     fn enable_individual_controls(&mut self) {
+diff --git a/crates/core/src/curve_modifiers.rs b/crates/core/src/curve_modifiers.rs
+--- a/crates/core/src/curve_modifiers.rs
++++ b/crates/core/src/curve_modifiers.rs
+@@ -24,7 +24,10 @@
+     pub kind: CurveModifierKind,
+     pub amount: f32,
+     pub count: u32,
+-}
++    #[serde(default, skip_serializing_if = "zero_phase")]
++    pub phase_deg: f32,
++}
++fn zero_phase(value: &f32) -> bool { *value == 0. }
+ impl CurveModifier {
+     pub fn new(id:u64,kind:CurveModifierKind)->Self {
+         let (amount,count)=match kind {CurveModifierKind::Smooth=>(0.5,2),CurveModifierKind::Resample=>(0.,32),
+@@ -32,14 +35,18 @@
+             CurveModifierKind::OffsetZ=>(0.25,1), CurveModifierKind::FlattenZ=>(1.,1),
+             CurveModifierKind::Scale=>(1.25,1), CurveModifierKind::Mesh=>(0.05,8),
+             CurveModifierKind::Trim=>(0.,75), CurveModifierKind::Ribbon=>(0.1,0)};
+-        Self{id,kind,enabled:true,amount,count}
++        Self{id,kind,enabled:true,amount,count,phase_deg:0.}
+     }
+     pub fn fields(&self)->Vec<(u8,&'static str,f32,f32,f32,f32)> {
+         use CurveModifierKind::*;
+         match self.kind {
+             Smooth=>vec![(0,"Сила сглаживания",self.amount,0.,1.,0.01),(1,"Итерации",self.count as f32,1.,16.,1.)],
+             Resample=>vec![(1,"Число точек",self.count as f32,3.,256.,1.)],
+-            Wave=>vec![(0,"Амплитуда, м",self.amount,-100.,100.,0.01),(1,"Число волн",self.count as f32,1.,16.,1.)],
++            Wave => vec![
++                (0, "Амплитуда, м", self.amount, -100., 100., 0.01),
++                (1, "Число волн", self.count as f32, 1., 16., 1.),
++                (2, "Фаза волны, °", self.phase_deg, -180., 180., 1.),
++            ],
+             Reverse=>vec![],
+             OffsetZ=>vec![(0,"Смещение Z, м",self.amount,-1000.,1000.,0.01)],
+             FlattenZ=>vec![(0,"Сила проекции",self.amount,0.,1.,0.01)],
+@@ -113,9 +120,13 @@
+                     let size=extent.1-extent.0;
+                     let axis=if size.y>size.x && size.y>size.z {Vec3::X} else {Vec3::Y};
+                     let steps=if c.closed {count} else {count-1};
++                    let phase = self.phase_deg.to_radians();
++                    let origin = phase.sin();
+                     for (i,p) in points.iter_mut().enumerate() {
+                         if i==0 || (!c.closed && i+1==count) {continue;}
+-                        *p+=axis*(self.amount*(std::f32::consts::TAU*self.count as f32*i as f32/steps as f32).sin());
++                        // Keep both open endpoints and the start of a closed loop anchored.
++                        let angle = std::f32::consts::TAU * self.count as f32 * i as f32 / steps as f32;
++                        *p += axis * (self.amount * ((angle + phase).sin() - origin));
+                     }
+                 }
+                 c.points=points.into_iter().map(|p|p.to_array()).collect(); c.interpolation=I::Polyline; c.preserved_interpolation=None;
+@@ -183,7 +194,7 @@
+                 CurveModifierKind::Trim => (1..=100).contains(&m.count) && m.amount.fract() == 0.
+                     && (0.0..m.count as f32).contains(&m.amount),
+             };
+-            if m.id==0 || !ids.insert(m.id) || !m.amount.is_finite() || !parameters_ok {return Err(invalid());}
++            if m.id==0 || !ids.insert(m.id) || !m.amount.is_finite() || !(-180.0..=180.).contains(&m.phase_deg) || !parameters_ok {return Err(invalid());}
+         }
+         Ok(())
+     }
+diff --git a/crates/core/src/curves.rs b/crates/core/src/curves.rs
+--- a/crates/core/src/curves.rs
++++ b/crates/core/src/curves.rs
+@@ -135,7 +135,15 @@
+     }
+ 
+     pub fn has_surface(&self) -> bool {
+-        self.geometry.is_some() || self.modifiers.iter().any(|m| m.enabled && m.kind.generates_mesh())
++        self.surface_profile().is_some()
++    }
++
++    fn surface_profile(&self) -> Option<CurveProfile> {
++        self.modifiers.iter().rev().filter(|row| row.enabled).find_map(|row| match row.kind {
++            crate::CurveModifierKind::Ribbon => Some(CurveProfile::Ribbon),
++            crate::CurveModifierKind::Mesh => Some(CurveProfile::Tube),
++            _ => None,
++        }).or_else(|| self.geometry.map(|geometry| geometry.profile))
+     }
+ 
+     /// Recognise the four circular Bézier arcs from their geometry so circles
+@@ -261,12 +269,14 @@
+         };
+         let steps = centers.len() - 1;
+         let sides = if g.profile == CurveProfile::Tube { g.sides as usize } else { 1 };
+-        if centers.len() * (sides + 1) + sides * 2 > crate::MAX_EDIT_VERTICES {
++        let caps = g.caps && !evaluated.closed && g.profile == CurveProfile::Tube;
++        let cap_count = if caps { 2 } else { 0 };
++        let vertex_count = centers.len() * (sides + 1) + cap_count * sides;
++        if vertex_count > crate::MAX_EDIT_VERTICES {
+             return Err(invalid("Геометрия кривой превышает предел вершин; уменьшите детализацию"));
+         }
+-        let mut mesh = Mesh { id, name: "Геометрия кривой".into(), material, vertices: Default::default(),
+-            indices: Default::default(), morph_targets: Vec::new(), topology: Some(MeshTopology { loose_edges: Vec::new(),
+-                faces: Default::default(), face_materials: Default::default(), uv_seams: Vec::new(), primitive: None, smooth_normals: true }) };
++        let mut vertices = Vec::with_capacity(vertex_count);
++        let mut faces = Vec::with_capacity(steps * sides + cap_count);
+         let mut tangents = Vec::with_capacity(centers.len());
+         for i in 0..=steps {
+             let before = if evaluated.closed && (i == 0 || i == steps) { centers[steps - 1] } else { centers[i.saturating_sub(1)] };
+@@ -288,35 +298,87 @@
+         }
+         let mut length = vec![0.; centers.len()];
+         for i in 1..centers.len() { length[i] = length[i - 1] + centers[i].distance(centers[i - 1]); }
++        let section: Vec<(f32, f32)> = if g.profile == CurveProfile::Ribbon {
++            vec![(-1., 0.), (1., 0.)]
++        } else {
++            (0..=sides).map(|j| {
++                let angle = (j % sides) as f32 / sides as f32 * std::f32::consts::TAU;
++                (angle.cos(), angle.sin())
++            }).collect()
++        };
+         for i in 0..=steps {
+             let normal = crate::Quat::from_axis_angle(tangents[i], g.rotation.to_radians()) * frames[i]; let binormal = tangents[i].cross(normal);
+-            for j in 0..=sides {
+-                let radial = if g.profile == CurveProfile::Ribbon { normal * if j == 0 { -1. } else { 1. } }
+-                    else { let a = if j == sides { 0. } else { j as f32 / sides as f32 * std::f32::consts::TAU };
+-                        normal * a.cos() + binormal * a.sin() };
+-                mesh.vertices.push(Vertex { position: (centers[i] + radial * g.radius).to_array(),
++            for (j, &(x, y)) in section.iter().enumerate() {
++                let radial = normal * x + binormal * y;
++                vertices.push(Vertex { position: (centers[i] + radial * g.radius).to_array(),
+                     normal: if g.profile == CurveProfile::Ribbon { binormal.to_array() } else { radial.to_array() },
+                     uv: [length[i] / length[steps].max(1e-8), j as f32 / sides as f32], ..Default::default() });
+             }
+         }
+         for i in 0..steps { for j in 0..sides {
+             let a = (i * (sides + 1) + j) as u32; let b = a + (sides + 1) as u32;
+-            mesh.topology.as_mut().unwrap().faces.push(vec![a, a + 1, b + 1, b]);
++            faces.push(if g.profile == CurveProfile::Ribbon { vec![a, b, b + 1, a + 1] }
++                else { vec![a, a + 1, b + 1, b] });
+         } }
+-        if g.caps && !evaluated.closed && g.profile == CurveProfile::Tube {
++        if caps {
+             for end in [0, steps] {
+-                let base = mesh.vertices.len() as u32;
+-                for j in 0..sides {
+-                    let mut v = mesh.vertices[end * (sides + 1) + j];
++                let base = vertices.len() as u32;
++                for (j, &(x, y)) in section[..sides].iter().enumerate() {
++                    let mut v = vertices[end * (sides + 1) + j];
+                     v.normal = (tangents[end] * if end == 0 { -1. } else { 1. }).to_array();
+-                    let angle = j as f32 / sides as f32 * std::f32::consts::TAU;
+-                    v.uv = [0.5 + angle.cos() * 0.5, 0.5 + angle.sin() * 0.5]; mesh.vertices.push(v);
++                    v.uv = [0.5 + x * 0.5, 0.5 + y * 0.5]; vertices.push(v);
+                 }
+                 let mut face: Vec<_> = (base..base + sides as u32).collect(); if end == 0 { face.reverse(); }
+-                mesh.topology.as_mut().unwrap().faces.push(face);
+-            }
+-        }
++                faces.push(face);
++            }
++        }
++        let mut mesh = Mesh { id, name: "Геометрия кривой".into(), material, vertices: vertices.into(),
++            indices: Default::default(), morph_targets: Vec::new(), topology: Some(MeshTopology { loose_edges: Vec::new(),
++                faces: faces.into(), face_materials: Default::default(), uv_seams: Vec::new(), primitive: None, smooth_normals: true }) };
+         mesh.rebuild_polygon_indices()?; mesh.validate_topology()?; Ok(mesh)
++    }
++}
++impl crate::Project {
++    /// Old generated ribbons used tube winding for their quads. Keep their saved
++    /// vertices, UVs and per-face assignments, including any explicitly detached mesh.
++    pub fn repair_curve_ribbon_winding(&mut self) -> Result<(), CoreError> {
++        use std::collections::{BTreeMap, BTreeSet};
++        let is_ribbon = |node: &Node| node.curve.as_ref().and_then(CurveData::surface_profile) == Some(CurveProfile::Ribbon);
++        let ribbons: BTreeSet<_> = self.nodes.iter().filter(|n| is_ribbon(n)).filter_map(|n| n.mesh).collect();
++        if ribbons.is_empty() { return Ok(()); }
++        let shared: BTreeSet<_> = self.nodes.iter().filter(|n| !is_ribbon(n)).filter_map(|n| n.mesh)
++            .filter(|id| ribbons.contains(id)).collect();
++        let mut occupied: BTreeSet<_> = self.meshes.iter().map(|mesh| mesh.id).collect();
++        let mut next = self.next_id();
++        let mut remap = BTreeMap::new();
++        let mut detached = Vec::new();
++        for mesh in self.meshes.iter_mut().filter(|mesh| ribbons.contains(&mesh.id)) {
++            let Some(topology) = &mesh.topology else { continue; };
++            if topology.faces.is_empty() || mesh.vertices.len() != 2 * (topology.faces.len() + 1)
++                || !topology.faces.iter().enumerate().all(|(i, face)| {
++                    let a = (2 * i) as u32;
++                    face.as_slice() == [a, a + 1, a + 3, a + 2]
++                }) { continue; }
++            let mut fixed = mesh.clone();
++            for face in &mut fixed.topology.as_mut().unwrap().faces { face[1..].reverse(); }
++            fixed.rebuild_polygon_indices()?;
++            if shared.contains(&mesh.id) {
++                while occupied.contains(&next) { next = next.wrapping_add(1).max(1); }
++                occupied.insert(next);
++                remap.insert(mesh.id, next);
++                fixed.id = next;
++                detached.push(fixed);
++            } else {
++                *mesh = fixed;
++            }
++        }
++        if !remap.is_empty() {
++            self.meshes.extend(detached);
++            for node in self.nodes.iter_mut().filter(|n| is_ribbon(n)) {
++                if let Some(new_id) = node.mesh.and_then(|id| remap.get(&id)) { node.mesh = Some(*new_id); }
++            }
++        }
++        Ok(())
+     }
+ }
+ impl Editor {
+@@ -345,7 +407,8 @@
+         }
+         if previous == &curve { return Ok(()); }
+         if same_controls && curve.shape_interpolation() == previous.shape_interpolation()
+-            && curve.geometry == previous.geometry && curve.modifiers == previous.modifiers && curve.wire_output == previous.wire_output {
++            && curve.geometry == previous.geometry && curve.has_mesh_output() == previous.has_mesh_output()
++            && curve.modifiers.iter().filter(|row| row.enabled).eq(previous.modifiers.iter().filter(|row| row.enabled)) {
+             curve.validate()?;
+             return self.transact("Изменить кривую", move |p| p.node_mut(id).unwrap().curve = Some(curve));
+         }
+diff --git a/crates/core/tests/camera_effects.rs b/crates/core/tests/camera_effects.rs
+--- a/crates/core/tests/camera_effects.rs
++++ b/crates/core/tests/camera_effects.rs
+@@ -236,3 +236,35 @@
+     assert_eq!(loaded, fx);
+     assert!(loaded.effect_enabled(second) && !loaded.effect_enabled(first));
+ }
++
++#[test]
++fn duplicating_an_effect_preserves_values_visibility_order_and_master_switch() {
++    let mut fx = CameraEffects::default();
++    let source = fx.add(CameraEffects::SPLIT_TONE).unwrap();
++    let tail = fx.add(CameraEffects::GLOW).unwrap();
++    fx.set(source, 0.72).unwrap();
++    fx.set(53, 271.).unwrap();
++    fx.set(54, 18.).unwrap();
++    fx.toggle(source);
++    fx.enabled = false;
++    let copy = fx.duplicate(source).unwrap();
++    assert_eq!(fx.ordered_fields().collect::<Vec<_>>(), [source, copy, tail]);
++    assert!(!fx.enabled && !fx.effect_enabled(source) && !fx.effect_enabled(copy) && fx.effect_enabled(tail));
++    let detail = CameraEffectDetails::fields(copy).start;
++    assert_eq!([fx.field(copy).unwrap().0,fx.field(detail).unwrap().0,fx.field(detail+1).unwrap().0], [0.72,271.,18.]);
++    fx.set(detail, 31.).unwrap();
++    assert_eq!(fx.field(53).unwrap().0, 271.);
++    // An orphaned instance can reclaim the vacant primary slot without losing its settings.
++    fx.remove(source);
++    assert_eq!(fx.duplicate(copy).unwrap(), source);
++    assert_eq!(fx.ordered_fields().collect::<Vec<_>>(), [copy,source,tail]);
++    assert_eq!(fx.field(53).unwrap().0,31.);
++    let saved: CameraEffects = serde_json::from_slice(&serde_json::to_vec(&fx).unwrap()).unwrap();
++    saved.validate().unwrap();
++    assert_eq!(saved,fx);
++    while fx.ordered_fields().count() < CameraEffects::STACK_LIMIT { fx.duplicate(source).unwrap(); }
++    let full = fx;
++    assert!(fx.duplicate(source).is_err());
++    assert!(fx.duplicate(0).is_err());
++    assert_eq!(fx, full);
++}
+diff --git a/crates/core/tests/curves.rs b/crates/core/tests/curves.rs
+--- a/crates/core/tests/curves.rs
++++ b/crates/core/tests/curves.rs
+@@ -366,3 +366,72 @@
+     editor.set_curve(owner, curve).unwrap();
+     assert!(editor.project.node(owner).unwrap().curve.as_ref().unwrap().wire_output);
+ }
++
++#[test]
++fn curve_wave_phase_keeps_endpoints_and_old_project_shape() {
++    let old: CurveModifier = serde_json::from_str(
++        r#"{"id":1,"kind":"Wave","enabled":true,"amount":0.4,"count":1}"#
++    ).unwrap();
++    let mut curve = CurvePreset::Line.curve();
++    curve.modifiers.push(old);
++    let initial = curve.samples().unwrap();
++    assert_eq!(curve.modifiers[0].phase_deg, 0.);
++    assert!(!serde_json::to_string(&curve.modifiers[0]).unwrap().contains("phase_deg"));
++    assert!((initial[3].y - 0.4).abs() < 1e-5);
++    for phase in [-90., 90.] {
++        curve.modifiers[0].phase_deg = phase;
++        let points = curve.samples().unwrap();
++        assert_eq!((points.first(), points.last()), (initial.first(), initial.last()));
++        assert!((points[6].y + 0.8 * (phase / 90.)).abs() < 1e-5);
++        let reopened: CurveData = serde_json::from_slice(&serde_json::to_vec(&curve).unwrap()).unwrap();
++        assert_eq!(reopened.samples().unwrap(), points);
++    }
++    let mut closed = CurvePreset::Rectangle.curve();
++    closed.modifiers = curve.modifiers.clone();
++    let points = closed.samples().unwrap();
++    assert_eq!(points[0], *points.last().unwrap());
++    assert_eq!(points[0].to_array(), closed.points[0]);
++    curve.modifiers[0].phase_deg = 181.;
++    assert!(curve.validate().is_err());
++}
++
++#[test]
++fn editing_muted_wave_keeps_the_same_surface_buffers_until_enabled() {
++    let mut editor = Editor::new(Project::default());
++    let mut curve = CurvePreset::Helix.curve();
++    let id = editor.create_curve("Helix", curve.clone()).unwrap();
++    curve.add_curve_modifier(CurveModifierKind::Ribbon).unwrap();
++    curve.add_curve_modifier(CurveModifierKind::Wave).unwrap();
++    curve.modifiers[1].enabled = false;
++    editor.set_curve(id, curve.clone()).unwrap();
++    let mesh_id = editor.project.node(id).unwrap().mesh.unwrap();
++    let before = editor.project.mesh(mesh_id).unwrap().clone();
++    curve.modifiers[1].phase_deg = 75.;
++    editor.set_curve(id, curve.clone()).unwrap();
++    let same = editor.project.mesh(mesh_id).unwrap();
++    assert!(same.vertices.shares_storage(&before.vertices) && same.indices.shares_storage(&before.indices));
++    assert_eq!(editor.project.node(id).unwrap().curve.as_ref().unwrap(), &curve);
++    curve.modifiers[1].enabled = true;
++    editor.set_curve(id, curve).unwrap();
++    assert!(!editor.project.mesh(mesh_id).unwrap().vertices.shares_storage(&before.vertices));
++    assert!(editor.undo());
++    assert!(editor.project.mesh(mesh_id).unwrap().vertices.shares_storage(&before.vertices));
++}
++
++#[test]
++fn ribbon_front_faces_agree_with_their_lighting_normals_and_uvs() {
++    for preset in [CurvePreset::Line, CurvePreset::Arc, CurvePreset::Circle] {
++        let mut curve = preset.curve();
++        curve.add_curve_modifier(CurveModifierKind::Ribbon).unwrap();
++        curve.modifiers[0].count = 63;
++        let mesh = curve.mesh(1, None).unwrap();
++        for tri in mesh.indices.chunks_exact(3) {
++            let v = [tri[0], tri[1], tri[2]].map(|i| mesh.vertices[i as usize]);
++            let [a, b, c] = v.map(|v| Vec3::from(v.position));
++            let outward = (b-a).cross(c-a);
++            assert!(v.iter().all(|v| outward.dot(Vec3::from(v.normal)) > 0.));
++        }
++        assert_eq!(mesh.vertices.first().unwrap().uv,[0.,0.]);
++        assert_eq!(mesh.vertices.last().unwrap().uv,[1.,1.]);
++    }
++}
+diff --git a/crates/io/src/project.rs b/crates/io/src/project.rs
+--- a/crates/io/src/project.rs
++++ b/crates/io/src/project.rs
+@@ -98,6 +98,7 @@
+     project
+         .validate()
+         .map_err(|e| IoError::Invalid(e.to_string()))?;
++    project.repair_curve_ribbon_winding().map_err(|e| IoError::Invalid(e.to_string()))?;
+     Ok(project)
+ }
+ 
+diff --git a/crates/io/tests/curves.rs b/crates/io/tests/curves.rs
+--- a/crates/io/tests/curves.rs
++++ b/crates/io/tests/curves.rs
+@@ -71,3 +71,44 @@
+     assert_eq!(legacy.preserved_interpolation,None);
+     assert!(!legacy.has_mesh_output());
+ }
++
++#[test]
++fn legacy_ribbon_repairs_only_generated_faces_and_preserves_materials_on_reopen() {
++    let mut ed = Editor::new(Project::default());
++    let mut curve = CurvePreset::Circle.curve();
++    let owner = ed.create_curve("Ribbon",curve.clone()).unwrap();
++    curve.add_curve_modifier(CurveModifierKind::Ribbon).unwrap();
++    ed.set_curve(owner,curve).unwrap();
++    let mesh_id = ed.project.node(owner).unwrap().mesh.unwrap();
++    let ribbon = ed.project.meshes.iter_mut().find(|m| m.id == mesh_id).unwrap();
++    let material = ribbon.material;
++    let face_count = ribbon.face_count();
++    let topology = ribbon.topology.as_mut().unwrap();
++    topology.face_materials = (0..face_count).map(|i| if i%2 == 0 {material} else {None}).collect();
++    let correct = ed.project.mesh(mesh_id).unwrap().clone();
++    let ribbon = ed.project.meshes.iter_mut().find(|m| m.id == mesh_id).unwrap();
++    for face in &mut ribbon.topology.as_mut().unwrap().faces { face[1..].reverse(); }
++    ribbon.rebuild_polygon_indices().unwrap();
++    let old = ribbon.clone();
++    for shared in [false, true] {
++        let mut project = ed.project.clone();
++        let other_id = project.next_id();
++        if shared {
++            let mut other = Node::new(other_id, "Detached mesh");
++            other.mesh = Some(mesh_id);
++            project.nodes.push(other);
++        }
++        let loaded = poseforge_io::load_project_bytes(&serde_json::to_vec(&project).unwrap()).unwrap();
++        let generated = loaded.node(owner).unwrap().mesh.unwrap();
++        assert_eq!(generated != mesh_id, shared);
++        let mut expected = correct.clone();
++        expected.id = generated;
++        assert_eq!(loaded.mesh(generated),Some(&expected));
++        if shared {
++            assert_eq!(loaded.node(other_id).unwrap().mesh, Some(mesh_id));
++            assert_eq!(loaded.mesh(mesh_id),Some(&old));
++        }
++        loaded.validate().unwrap();
++        assert_eq!(poseforge_io::load_project_bytes(&serde_json::to_vec(&loaded).unwrap()).unwrap(),loaded);
++    }
++}

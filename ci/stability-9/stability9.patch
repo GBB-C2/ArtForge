@@ -65,6 +65,33 @@ diff --git a/crates/app/src/camera_effect_controls.rs b/crates/app/src/camera_ef
                      u.number_field(rect, label, value as f64, Action::CameraNumber(parameter),
                          SliderRange::new(min as f64, max as f64, step));
                  } else { u.disabled_button(rect, &format!("{label}  {value:.2}")); }
+diff --git a/crates/app/src/controls.rs b/crates/app/src/controls.rs
+--- a/crates/app/src/controls.rs
++++ b/crates/app/src/controls.rs
+@@ -604,11 +604,10 @@
+         }
+         let integer = matches!(
+             drag.action,
+-            Action::Curve(ui::CurveAction::ModifierField(_,_,1) | ui::CurveAction::Field(3 | 5))
++            Action::Curve(ui::CurveAction::Field(3 | 5))
+                 | Action::Optical(ui::OpticalOwner::Light(_),2,ui::OpticalEdit::Value)
+                 | Action::Author(ui::AuthorAction::ToolField(2) | ui::AuthorAction::SubdivideCount | ui::AuthorAction::BridgeSegments | ui::AuthorAction::BridgeTwist)
+                 | Action::Construction(crate::ui::ConstructionAction::Field(7|13|15|18|30))
+-                | Action::CameraNumber(32)
+                 | Action::EditFps
+                 | Action::EditWidth
+                 | Action::EditHeight
+@@ -622,7 +621,9 @@
+                 | Action::Author(crate::ui::AuthorAction::PaintRadius)
+                 | Action::Normal(crate::ui::NormalAction::Field(4))
+         )
+-          || matches!(drag.action, Action::Modifier(ui::ModifierAction::Field(..))) && drag.range.step == 1.;
++          || matches!(drag.action, Action::CameraNumber(field) if poseforge_core::CameraEffects::base_field(field) == 32)
++          || matches!(drag.action, Action::Modifier(ui::ModifierAction::Field(..)) | Action::Curve(ui::CurveAction::ModifierField(..)))
++             && drag.range.step == 1.;
+         let step = drag.range.step * if fine && !integer { 0.1 } else { 1. };
+         // Frame scrubbing uses the visible range for sensitivity, while the cursor
+         // can continue past the playback end during the same drag.
 diff --git a/crates/app/src/curve_tools.rs b/crates/app/src/curve_tools.rs
 --- a/crates/app/src/curve_tools.rs
 +++ b/crates/app/src/curve_tools.rs
@@ -233,6 +260,20 @@ diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_contr
          S::Twist{angle,..}=>angle.to_degrees(),S::Taper{factor,..}=>factor*100.,
          S::Mirror { plane, .. } => plane,
          S::Array { count, .. } | S::RadialArray { count, .. } | S::CurveArray { count, .. }
+diff --git a/crates/app/src/number_defaults.rs b/crates/app/src/number_defaults.rs
+--- a/crates/app/src/number_defaults.rs
++++ b/crates/app/src/number_defaults.rs
+@@ -50,7 +50,9 @@
+             Action::Text(ui::TextAction::Field(field)) => [1.,0.08,1.,0.,3.].get(field as usize).copied()?,
+             Action::Curve(ui::CurveAction::ModifierField(owner,id,field)) => {
+                 let m=self.editor.project.node(owner)?.curve.as_ref()?.modifiers.iter().find(|m|m.id==id)?;
+-                poseforge_core::CurveModifier::new(id,m.kind).fields().into_iter().find(|f|f.0==field)?.2.into()
++                let (_, _, _, min, max, _) = m.fields().into_iter().find(|f| f.0 == field)?;
++                let value = poseforge_core::CurveModifier::new(id, m.kind).fields().into_iter().find(|f| f.0 == field)?.2;
++                value.clamp(min, max).into()
+             }
+             Action::Curve(ui::CurveAction::Field(field)) => match field {
+                 0..=2 => 0., 3 => 12., 4 => 0.05, 5 => 8., 6 => 0., 7 => 1., _ => return None,
 diff --git a/crates/app/src/scene_tree.rs b/crates/app/src/scene_tree.rs
 --- a/crates/app/src/scene_tree.rs
 +++ b/crates/app/src/scene_tree.rs
@@ -245,6 +286,31 @@ diff --git a/crates/app/src/scene_tree.rs b/crates/app/src/scene_tree.rs
                          ui::SceneBranch::Effects=>Icon::Fx,ui::SceneBranch::Simulation=>Icon::Physics,ui::SceneBranch::Morphs=>Icon::Morph,ui::SceneBranch::CurveGeometry=>Icon::Curve};
                      icon.draw(u,[x+24.,y+5.,16.,16.],p.muted);
                      u.fitted_label([x+46.,y+5.,(lw-x-54.).max(1.),17.],kind.label(),11.,p.text);
+diff --git a/crates/app/src/snapping.rs b/crates/app/src/snapping.rs
+--- a/crates/app/src/snapping.rs
++++ b/crates/app/src/snapping.rs
+@@ -459,6 +459,12 @@
+                 if let Some(curve)=&node.curve {
+                     if matches!(mode,1|6) {for &p in &curve.points {snapshot.add_point(model.transform_point3(p.into()),1);}}
+                     if matches!(mode,2|3|6|8) {
++                        let evaluated;
++                        let curve = if curve.modifiers.iter().any(|m| m.enabled) {
++                            let Ok(path) = curve.evaluated_curve() else { continue; };
++                            evaluated = path;
++                            &evaluated
++                        } else { curve };
+                         if let Ok(samples)=curve.samples() {
+                             let points:Vec<_>=samples.into_iter().map(|p|model.transform_point3(p)).collect();
+                             if matches!(mode,6|8) && !own {
+@@ -466,7 +472,7 @@
+                             }
+                             if matches!(mode,2|6) {
+                                 let count=curve.points.len();
+-                                let spans=if curve.interpolation==poseforge_core::CurveInterpolation::Bezier {(count-1)/3} else if curve.closed {count} else {count-1};
++                                let spans=if curve.shape_interpolation()==poseforge_core::CurveInterpolation::Bezier {(count-1)/3} else if curve.closed {count} else {count-1};
+                                 let last=points.len()-1;
+                                 for i in 0..spans {
+                                     let pos=(i as f32+0.5)*last as f32/spans as f32;
 diff --git a/crates/app/src/ui.rs b/crates/app/src/ui.rs
 --- a/crates/app/src/ui.rs
 +++ b/crates/app/src/ui.rs
@@ -257,6 +323,40 @@ diff --git a/crates/app/src/ui.rs b/crates/app/src/ui.rs
          Self::Effects=>"Эффекты камеры", Self::Simulation=>"Симуляции", Self::Morphs=>"Морфы", Self::CurveGeometry=>"Геометрия кривой",
      }}
  }
+diff --git a/crates/app/src/workspace42_tests.rs b/crates/app/src/workspace42_tests.rs
+--- a/crates/app/src/workspace42_tests.rs
++++ b/crates/app/src/workspace42_tests.rs
+@@ -209,3 +209,30 @@
+     a.action(Action::SceneCurveModifierRemove(owner,first));
+     assert_eq!(a.editor.project,saved);
+ }
++
++#[test]
++fn trim_and_ribbon_use_the_modifier_inspector_and_reset_within_the_current_range() {
++    use poseforge_core::CurveModifierKind::{Ribbon, Trim};
++    let mut a = app();
++    a.curve_action(C::Create(2));
++    let owner = a.editor.selected.unwrap();
++    a.primitive_panel = None;
++    a.set_properties_tab(8);
++    a.curve_action(C::AddModifier(owner, Trim));
++    let trim = a.selected_curve().unwrap().1.modifiers[0].id;
++    let field = |n| Action::Curve(C::ModifierField(owner, trim, n));
++    a.apply_field_value(field(1), "95").unwrap();
++    a.apply_field_value(field(0), "80").unwrap();
++    assert!(a.apply_field_value(field(1), "40").is_err());
++    a.action(Action::ResetNumber(Box::new(field(1))));
++    assert_eq!(a.selected_curve().unwrap().1.modifiers[0].count, 81);
++    a.curve_action(C::AddModifier(owner, Ribbon));
++    let ribbon = a.selected_curve().unwrap().1.modifiers[1].id;
++    a.apply_field_value(Action::Curve(C::ModifierField(owner,ribbon,0)), "0.4").unwrap();
++    a.apply_field_value(Action::Curve(C::ModifierField(owner,ribbon,1)), "90").unwrap();
++    let node = a.editor.project.node(owner).unwrap();
++    assert!(node.mesh.is_some());
++    assert_eq!(ui::SceneBranch::SplineModifiers.label(), "Модификаторы");
++    a.action(Action::SceneCurveModifierVisible(owner, ribbon));
++    assert!(!a.selected_curve().unwrap().1.modifiers[1].enabled);
++}
 diff --git a/crates/core/src/camera.rs b/crates/core/src/camera.rs
 --- a/crates/core/src/camera.rs
 +++ b/crates/core/src/camera.rs

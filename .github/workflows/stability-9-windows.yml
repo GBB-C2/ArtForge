@@ -127,6 +127,9 @@ jobs:
         run: |
           Set-Location -LiteralPath $env:ARTWORK_ROOT
           $env:ARTFORGE_RASTER_PREVIEW = '1'
+          $deps = Join-Path $env:CARGO_TARGET_DIR 'x86_64-pc-windows-msvc/release/deps'
+          New-Item -Force -ItemType Directory -Path $deps | Out-Null
+          foreach ($dll in @('dxcompiler.dll','dxil.dll')) { Copy-Item -LiteralPath (Join-Path $env:ARTWORK_ROOT $dll) -Destination $deps -Force }
           cargo test --release --locked --target x86_64-pc-windows-msvc -p poseforge-render --test gpu split_toning_changes_rendered_hues_and_preserves_coverage -- --ignored --exact --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Open the shipped editor and check the visible window after import

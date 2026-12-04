@@ -1,0 +1,102 @@
+name: Validate the packaged Windows editor
+on:
+  push:
+    branches:
+      - codex/stability-9-output-check
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Prepare the verified Stability 6 source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $inputDir = Join-Path $env:GITHUB_WORKSPACE 'ci/stability-6'
+          $archive = Join-Path $inputDir '3D-Artwork-0.48.3-Stability-6-source.tar.xz'
+          $expected = '391a81583464f397f490a21a989c63dc846283ae0deb77bf16d0b59e3e46452b'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+            throw 'The downloaded source archive did not match its verified digest.'
+          }
+          $package = Join-Path $env:RUNNER_TEMP 'artwork-package'
+          $root = Join-Path $package '3D-Artwork'
+          New-Item -ItemType Directory -Path $package | Out-Null
+          python -m tarfile -e $archive $package
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Location -LiteralPath $root
+          git -c core.autocrlf=false apply --whitespace=nowarn (Join-Path $inputDir 'windows.patch')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -c core.autocrlf=false apply --whitespace=nowarn (Join-Path $inputDir 'blender/blender.patch')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $fixtures = Join-Path $root 'crates/io/tests/fixtures'
+          Copy-Item (Join-Path $inputDir 'blender/blender-*-uv.glb') $fixtures
+          git -c core.autocrlf=false apply --whitespace=nowarn (Join-Path $env:GITHUB_WORKSPACE 'ci/stability-7/stability7.patch')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -c core.autocrlf=false apply --whitespace=nowarn (Join-Path $env:GITHUB_WORKSPACE 'ci/stability-8/stability8.patch')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -c core.autocrlf=false apply --whitespace=nowarn (Join-Path $env:GITHUB_WORKSPACE 'ci/stability-9/stability9.patch')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $addon = Join-Path $root 'addons/blender/artforge_export'
+          Compress-Archive -Path (Join-Path $addon '*.py'),(Join-Path $addon 'blender_manifest.toml') -DestinationPath (Join-Path $root '3D-Artwork-Blender.zip')
+          & (Join-Path $root 'scripts/prepare-dxc.ps1') -Destination $root
+          $icon = Join-Path $root 'crates/app/assets/app-icon.ico'
+          if ((Get-FileHash -LiteralPath $icon -Algorithm SHA256).Hash -ne '30afcfd6d10d78a4fcf0e699df1f45c62a67ef87cf18f633430d2281e0086980') {
+            throw 'The Windows icon does not match the supplied Fox ICO.'
+          }
+          "ARTWORK_ROOT=$root" >> $env:GITHUB_ENV
+          "CARGO_TARGET_DIR=$env:RUNNER_TEMP\artwork-target" >> $env:GITHUB_ENV
+
+      - name: Restore the compiled executable and its Windows test records
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47406511522
+          name: Windows-verification-diagnostics
+          path: ${{ runner.temp }}/compiled-editor
+      - name: Verify the build identity and stage the editor
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $compiled = Join-Path $env:RUNNER_TEMP 'compiled-editor'
+          $files = @(Get-ChildItem -LiteralPath $compiled -Recurse -Filter '3DArtWork.exe' -File)
+          if ($files.Count -ne 1) { throw 'Expected one editor binary.' }
+          $exe = $files[0].FullName
+          $digest = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -ne 'decc22439f3d02647ee703941524d40a6da7dec4d3dd59690280020cafd021e4') { throw 'Unexpected executable.' }
+          if ((git rev-parse HEAD:ci/stability-9/stability9.patch) -ne '8162641b55f29317ef0f700f94667c0868a46791') { throw 'The verified source patch changed.' }
+          $checks = Join-Path $files[0].Directory.FullName 'checks'
+          $record = Get-Content -Raw -LiteralPath (Join-Path $checks 'build.txt')
+          if ($record -notmatch '47406511522, revision 281be1cb070ccd8f2f0449dedfb8abec03961d7d') { throw 'Build record mismatch.' }
+          Copy-Item -LiteralPath $exe -Destination (Join-Path $env:ARTWORK_ROOT '3DArtWork.exe')
+          Copy-Item -LiteralPath $checks -Destination $env:ARTWORK_ROOT -Recurse
+          "$digest  3DArtWork.exe" | Set-Content -LiteralPath (Join-Path $env:ARTWORK_ROOT 'SHA256SUMS.txt') -Encoding ascii
+      - name: Render five transparent PNGs with the distributed editor and shader compiler
+        shell: pwsh
+        run: |
+          python ci/stability-9/check_output.py $env:ARTWORK_ROOT
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Collect PNG diagnostics if the check fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Packaged-camera-test-outputs
+          path: ${{ runner.temp }}/artwork-package/3D-Artwork/checks/split-tone/
+          retention-days: 2
+      - name: Upload the verified source and Windows editor
+        uses: actions/upload-artifact@v4
+        with:
+          name: 3D-Artwork-0.48.3-Stability-9-Windows-x64
+          path: ${{ runner.temp }}/artwork-package/
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 6

@@ -1,0 +1,5 @@
+docs/ORBIT_ATELIER.md
+examples/orbit-atelier.3dart
+scripts/generate_orbit_atelier.py
+scripts/preview_orbit_atelier.py
+scripts/test_orbit_atelier.py

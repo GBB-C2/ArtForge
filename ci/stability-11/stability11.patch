@@ -1,0 +1,2024 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,4 +1,11 @@
+ # 3D Artwork — изменения
++
++## 0.48.3 · Stability 11
++
++- В стеке кривой и меша выбор, изменение и перемещение модификатора сохраняют положение стрелки. Копия наследует состояние карточки. У пустой кривой поле списка и поиск скрыты.
++- Раздел «Геометрия» получил значок объёмного профиля. Из каталога и примеров удалено «Ателье орбит».
++- В правой панели нодовых материалов можно тянуть числовые параметры, координаты UV, каналы обоих цветов рампы и свободные числовые входы PBR. Двойной щелчок открывает точный ввод.
++- В режиме анимации на траектории объекта появились ромбы ключей положения. Щелчок выбирает время, перетаскивание двигает ключ в плоскости вида. Esc отменяет жест, Ctrl+Z отменяет завершённое изменение.
+ 
+ ## 0.48.3 · Stability 10
+ 
+diff --git a/START_HERE_RU.md b/START_HERE_RU.md
+--- a/START_HERE_RU.md
++++ b/START_HERE_RU.md
+@@ -23,7 +23,13 @@
+ 
+ Запустите **BUILD_WINDOWS.cmd** в распакованной папке. Понадобятся Rust 1.99.1, MSVC с Windows SDK и графический драйвер. Скрипт выполняет тесты Rust, проверяет шейдеры, открывает пример проекта и выполняет самопроверку. Затем программа рендерит пробный кадр 128 × 96 на встроенном или дискретном GPU.
+ 
+-После успешной проверки в `dist` появится `3D-Artwork-0.48.3-Stability-10-Windows-x64.zip`. Внутри находятся `3DArtWork.exe`, контрольная сумма, `BUILD.txt`, пробный кадр и журнал с названием адаптера. При ошибке сборка останавливается и сообщает, какая проверка прервала выпуск. Для выборочного запуска доступны параметры `-Verify` и `-GpuCheck` у `scripts/build-release.ps1`.
++После успешной проверки в `dist` появится `3D-Artwork-0.48.3-Stability-11-Windows-x64.zip`. Внутри находятся `3DArtWork.exe`, контрольная сумма, `BUILD.txt`, пробный кадр и журнал с названием адаптера. При ошибке сборка останавливается и сообщает, какая проверка прервала выпуск. Для выборочного запуска доступны параметры `-Verify` и `-GpuCheck` у `scripts/build-release.ps1`.
++
++## Работа в Stability 11
++
++В режиме «Анимация» выберите объект с ключами положения и включите «Траектория». Перетащите ромб левой кнопкой мыши. Чтобы изменить глубину, поверните вид и перетащите тот же ромб ещё раз. В длинном клипе можно сузить диапазон предпросмотра, чтобы увидеть больше ключей нужного участка.
++
++У кривой добавьте первый модификатор, чтобы открыть список с поиском. Стрелка у названия сворачивает или разворачивает карточку. В правой панели редактора нодов тяните числовой ползунок, удерживайте Shift для точной настройки или дважды щёлкните для ввода числа.
+ 
+ ## Первые шаги
+ 
+diff --git a/crates/app/src/animation_interaction_tests.rs b/crates/app/src/animation_interaction_tests.rs
+--- a/crates/app/src/animation_interaction_tests.rs
++++ b/crates/app/src/animation_interaction_tests.rs
+@@ -696,3 +696,64 @@
+     assert_eq!(app.editor.time,900. / 24.);
+     assert_eq!(app.editor.project.duration,4.);
+ }
++
++#[test]
++fn viewport_motion_key_edits_one_subframe_in_world_space_with_one_undo() {
++    let mut a=animation_app();
++    a.animation_overlay.path=true;
++    a.editor.selected=Some(2);
++    a.editor.project.nodes[1].parent=Some(1);
++    a.editor.project.nodes[0].transform.scale=Vec3::new(1.7,0.65,1.3);
++    for key in &mut a.editor.project.clips[0].channels[1].keys {
++        key.value=glam::Quat::from_rotation_z(0.55).to_array().to_vec();
++    }
++    let time=30.25/24.;
++    a.editor.project.clips[0].channels[2].keys[1].time=time;
++    a.editor.project.clips[0].channels[2].keys[1].value=vec![0.4,0.8,0.2];
++    let mut layer=Clip::new("Слой",4.);
++    layer.channels.push(Channel {node:2,property:Property::Translation,interpolation:Interpolation::Linear,
++        keys:vec![Keyframe::new(0.,vec![0.2,0.1,0.3]) ]});
++    a.editor.project.clips.push(layer);
++    a.editor.project.animation_layers.push(poseforge_core::AnimationLayer{name:"Слой".into(),clip:2,enabled:true,solo:false,additive:false,weight:0.35});
++    let screen=|a:&App| {
++        let scene=poseforge_core::evaluate_base(&a.editor.project,a.editor.active_clip,time,&Default::default()).unwrap();
++        App::project_with_matrix(a.view().view_projection(),a.viewport(),scene.global[&2].w_axis.truncate()).unwrap()
++    };
++    let original=a.editor.project.clone();
++    let baseline=a.editor.undo_len();
++    let start=screen(&a);
++    a.ui=a.build_ui();
++    a.mouse=start;
++    a.mouse_down(MouseButton::Left);
++    assert!(matches!(a.drag,Some(Drag::MotionKey(_))));
++    assert_eq!(a.timeline.selection,vec![poseforge_core::KeyRef {node:2,property:Property::Translation,time}]);
++    a.mouse_up(MouseButton::Left);
++    assert_eq!(a.editor.time,time);
++    assert_eq!(a.editor.undo_len(),baseline);
++    let end=[start[0]+33.,start[1]-21.];
++    for cancel in [true,false] {
++        a.ui=a.build_ui();
++        a.mouse=start;
++        a.mouse_down(MouseButton::Left);
++        a.mouse_move([start[0]+7.,start[1]+2.]);
++        a.mouse_move(end);
++        let at=screen(&a);
++        assert!((at[0]-end[0]).hypot(at[1]-end[1])<0.6,"{at:?} vs {end:?}");
++        if cancel { a.action(Action::Cancel); assert_eq!(a.editor.project,original); }
++        else { a.mouse_up(MouseButton::Left); }
++    }
++    let changed=a.editor.project.clone();
++    let mut expected=original.clone();
++    expected.clips[0].channels[2].keys[1].value=changed.clips[0].channels[2].keys[1].value.clone();
++    assert_eq!(changed,expected);
++    assert_eq!(a.editor.undo_len(),baseline+1);
++    let data=serde_json::to_vec(&changed).unwrap();
++    let loaded: Project=serde_json::from_slice(&data).unwrap();
++    loaded.validate().unwrap();
++    assert_eq!(loaded.clips,changed.clips);
++    a.action(Action::Undo); assert_eq!(a.editor.project,original);
++    a.action(Action::Redo); assert_eq!(a.editor.project,changed);
++    a.editor.project.nodes[0].locked=true;
++    a.ui=a.build_ui(); a.mouse=screen(&a);
++    assert!(!a.motion_key_pointer_down());
++}
+diff --git a/crates/app/src/animation_overlay.rs b/crates/app/src/animation_overlay.rs
+--- a/crates/app/src/animation_overlay.rs
++++ b/crates/app/src/animation_overlay.rs
+@@ -4,7 +4,7 @@
+ //! resample animation or change the project; the current pose is drawn later.
+ use crate::ui::{Theme, Ui};
+ use glam::{Mat4, Vec2, Vec3, Vec4};
+-use poseforge_core::{Channel, Clip, Interpolation, Node, NodeId, Project, Property};
++use poseforge_core::{AnimationLayer, Channel, Clip, Interpolation, Node, NodeId, Project, Property};
+ use poseforge_render::View;
+ use std::cell::RefCell;
+ use std::collections::{hash_map::DefaultHasher, BTreeMap, BTreeSet};
+@@ -46,6 +46,7 @@
+ struct Source {
+     project: Project,
+     selected: NodeId,
++    clip_index: usize,
+     selected_locked: bool,
+     path_ancestors: BTreeSet<NodeId>,
+     joints: Vec<(NodeId, bool)>,
+@@ -55,6 +56,15 @@
+     range: [u32; 2],
+     points: Vec<(f64, Option<Vec3>)>,
+     breaks: Vec<bool>,
++    handles: Vec<PathHandle>,
++}
++#[derive(Clone, Copy, Debug)]
++pub(crate) struct PathHandle {
++    pub(crate) index: usize,
++    pub(crate) time: f64,
++    pub(crate) world: Vec3,
++    pub(crate) inverse_frame: Mat4,
++    pub(crate) influence: f32,
+ }
+ struct GhostSamples {
+     frames: [Option<u32>; 2],
+@@ -68,11 +78,15 @@
+ struct Inputs<'a> {
+     signature: u64,
+     selected: NodeId,
++    clip_index: usize,
+     selected_locked: bool,
+     fps: u32,
+     duration: f64,
+     nodes: Vec<&'a Node>,
+     channels: Vec<&'a Channel>,
++    layer_clips: Vec<(f64, Vec<&'a Channel>)>,
++    layers: Vec<AnimationLayer>,
++    curve_targets: BTreeSet<NodeId>,
+     path_ancestors: BTreeSet<NodeId>,
+     joints: Vec<(NodeId, bool)>,
+ }
+@@ -82,6 +96,20 @@
+     /// key edits, Undo, ancestor transforms and visibility changes automatically.
+     pub(crate) fn invalidate(&self) {
+         *self.cache.borrow_mut() = Cache::default();
++    }
++
++    pub(crate) fn pick_key(&self, clip_index: usize, node: NodeId, matrix: Mat4, viewport: [f32;4], pixel: [f32;2], time: f64) -> Option<PathHandle> {
++        if !self.path || !crate::ui::contains(viewport,pixel) { return None; }
++        let cache = self.cache.borrow();
++        let source = cache.source.as_ref()?;
++        if source.clip_index != clip_index || source.selected != node || source.selected_locked { return None; }
++        let cursor = Vec2::from_array(pixel);
++        cache.path.as_ref()?.handles.iter().filter_map(|h| {
++            let clip = matrix * h.world.extend(1.);
++            if clip.z < 0. || clip.z > clip.w { return None; }
++            let distance = cursor.distance_squared(screen(viewport,clip)?);
++            (distance <= 8. * 8.).then_some((h,distance,(h.time-time).abs()))
++        }).min_by(|a,b| a.1.total_cmp(&b.1).then_with(|| a.2.total_cmp(&b.2))).map(|(h,_,_)| *h)
+     }
+ 
+     #[allow(clippy::too_many_arguments)]
+@@ -114,12 +142,13 @@
+         let inputs = match prepare(project, clip, selected, rig_root, self.ghosts) {
+             Ok(inputs) => inputs,
+             Err(message) => {
++                self.invalidate();
+                 legend(ui, viewport, message);
+                 return;
+             }
+         };
+         let max_frame = (inputs.duration * inputs.fps as f64)
+-            .floor()
++            .ceil()
+             .clamp(0., u32::MAX as f64) as u32;
+         let range = [
+             frame_range[0].min(frame_range[1]).min(max_frame),
+@@ -203,6 +232,17 @@
+                         source.selected_locked,
+                     );
+                 }
++                let p = ui.palette();
++                for handle in &path.handles {
++                    let clip = matrix * handle.world.extend(1.);
++                    if clip.z < 0. || clip.z > clip.w { continue; }
++                    let Some(c) = screen(viewport,clip) else { continue; };
++                    if !crate::ui::contains(viewport,c.to_array()) { continue; }
++                    let tint = if (time-handle.time).abs() < 1e-8 { p.accent } else { p.text };
++                    for (r, color) in [(6.,p.bg),(4.5,tint)] {
++                        ui.convex_polygon(&[[c.x,c.y-r],[c.x+r,c.y],[c.x,c.y+r],[c.x-r,c.y]],color);
++                    }
++                }
+             }
+         }
+         if self.ghosts {
+@@ -228,8 +268,13 @@
+             ),
+             _ => String::new(),
+         };
++        let editable = self.path && cache.path.as_ref().is_some_and(|p| !p.handles.is_empty());
+         drop(cache);
+-        legend(ui, viewport, &format!("{label} · до / после"));
++        if editable {
++            legend(ui, viewport, "Перетащите ромб, чтобы изменить траекторию");
++        } else {
++            legend(ui, viewport, &format!("{label} · до / после"));
++        }
+     }
+ }
+ 
+@@ -251,8 +296,8 @@
+     }
+     let nodes: BTreeMap<_, _> = project.nodes.iter().map(|n| (n.id, n)).collect();
+     let ancestor_chain = ancestors(selected, &nodes)?;
+-    let selected_locked = ancestor_chain.iter().any(|id| nodes[id].locked);
+-    if ancestor_chain.iter().any(|id| !nodes[id].visible) {
++    let selected_locked = project.node_locked(selected);
++    if ancestor_chain.iter().any(|id| !nodes[id].visible) || !project.node_visible(selected,false) {
+         return Err("Выбранная ветвь скрыта");
+     }
+     let scope = rig_root
+@@ -264,7 +309,9 @@
+                 .copied()
+                 .unwrap_or_else(|| *ancestor_chain.last().unwrap())
+         });
+-    let path_ancestors: BTreeSet<_> = ancestor_chain.iter().copied().collect();
++    let mut path_ancestors: BTreeSet<_> = ancestor_chain.iter().copied().collect();
++    let mut curve_targets = BTreeSet::new();
++    add_transform_dependencies(&mut path_ancestors, &nodes, &mut curve_targets)?;
+     let mut required = path_ancestors.clone();
+     let mut joints = Vec::new();
+     if ghosts {
+@@ -303,6 +350,7 @@
+             }
+         }
+     }
++    add_transform_dependencies(&mut required, &nodes, &mut curve_targets)?;
+     if required.len() > MAX_RELEVANT_NODES {
+         return Err("Подсказки: слишком длинная иерархия");
+     }
+@@ -311,14 +359,119 @@
+         .iter()
+         .filter_map(|id| nodes.get(id).copied())
+         .collect();
++    let mut key_count = 0;
++    let channels = relevant_channels(clip,&required,&mut key_count)?;
++    let solo = project.animation_layers.iter().any(|l| l.enabled && l.solo);
++    let mut layers = Vec::new();
++    let mut layer_clips = Vec::new();
++    let mut indices = BTreeMap::from([(clip_index,0usize)]);
++    for layer in project.animation_layers.iter().filter(|l| l.enabled && l.weight != 0. && (!solo || l.solo)) {
++        let index = if let Some(&index) = indices.get(&layer.clip) { index } else {
++            let other = project.clips.get(layer.clip).ok_or("Клип недоступен")?;
++            layer_clips.push((other.duration,relevant_channels(other,&required,&mut key_count)?));
++            let index = layer_clips.len();
++            indices.insert(layer.clip,index);
++            index
++        };
++        let mut layer = layer.clone();
++        layer.clip = index;
++        layers.push(layer);
++    }
++    let mut hash = DefaultHasher::new();
++    selected.hash(&mut hash);
++    scope.hash(&mut hash);
++    ghosts.hash(&mut hash);
++    selected_locked.hash(&mut hash);
++    project.fps.hash(&mut hash);
++    clip_index.hash(&mut hash);
++    clip.duration.to_bits().hash(&mut hash);
++    for node in &selected_nodes {
++        node.id.hash(&mut hash);
++        node.parent.hash(&mut hash);
++        node.visible.hash(&mut hash);
++        node.locked.hash(&mut hash);
++        node.is_joint.hash(&mut hash);
++        node.fx.and_then(|fx| fx.source).hash(&mut hash);
++        node.camera.is_some().hash(&mut hash);
++        if let Some(binding) = node.curve_binding {
++            (binding.curve,binding.position.to_bits(),binding.follow,binding.speed.to_bits(),binding.repeat).hash(&mut hash);
++        }
++        if curve_targets.contains(&node.id) {
++            if let Some(c) = &node.curve {
++                (c.interpolation as u8,c.preserved_interpolation.map(|k| k as u8),c.closed,c.resolution).hash(&mut hash);
++                for point in &c.points { point.map(f32::to_bits).hash(&mut hash); }
++                for m in &c.modifiers {
++                    (m.kind as u8,m.enabled,m.amount.to_bits(),m.count,m.phase_deg.to_bits()).hash(&mut hash);
++                }
++            }
++        }
++        for value in node
++            .transform
++            .translation
++            .to_array()
++            .into_iter()
++            .chain(node.transform.rotation.to_array())
++            .chain(node.transform.scale.to_array())
++        {
++            value.to_bits().hash(&mut hash);
++        }
++    }
++    joints.hash(&mut hash);
++    for layer in &layers {
++        (layer.clip,layer.weight.to_bits(),layer.additive).hash(&mut hash);
++    }
++    for (duration,group) in &layer_clips { (duration.to_bits(),group.len()).hash(&mut hash); }
++    for channel in channels.iter().chain(layer_clips.iter().flat_map(|(_,group)| group)) {
++        channel.node.hash(&mut hash);
++        (channel.property as u8).hash(&mut hash);
++        (channel.interpolation as u8).hash(&mut hash);
++        channel.keys.len().hash(&mut hash);
++        for key in &channel.keys {
++            key.time.to_bits().hash(&mut hash);
++            hash_values(&mut hash, &key.value);
++            for tangent in [&key.in_tangent, &key.out_tangent] {
++                tangent.is_some().hash(&mut hash);
++                if let Some(values) = tangent {
++                    hash_values(&mut hash, values);
++                }
++            }
++        }
++    }
++    Ok(Inputs {
++        signature: hash.finish(),
++        selected,
++        selected_locked, clip_index,
++        fps: project.fps,
++        duration: clip.duration,
++        nodes: selected_nodes,
++        channels, layer_clips, layers, curve_targets,
++        path_ancestors,
++        joints,
++    })
++}
++
++fn add_transform_dependencies(required: &mut BTreeSet<NodeId>, nodes: &BTreeMap<NodeId,&Node>, curves: &mut BTreeSet<NodeId>) -> Result<(), &'static str> {
++    let mut pending: Vec<_> = required.iter().copied().collect();
++    while let Some(id) = pending.pop() {
++        if required.len() > MAX_RELEVANT_NODES { return Err("Подсказки: слишком длинная иерархия"); }
++        let node = nodes.get(&id).ok_or("Узел иерархии недоступен")?;
++        let target = node.curve_binding.map(|b| b.curve);
++        if let Some(id) = target { curves.insert(id); }
++        for dep in [node.parent,target,node.fx.and_then(|f| f.source)].into_iter().flatten() {
++            if required.insert(dep) { pending.push(dep); }
++        }
++    }
++    Ok(())
++}
++
++fn relevant_channels<'a>(clip: &'a Clip, required: &BTreeSet<NodeId>, key_count: &mut usize) -> Result<Vec<&'a Channel>, &'static str> {
+     let mut channels = Vec::new();
+-    let mut key_count = 0usize;
+     for channel in &clip.channels {
+         if !required.contains(&channel.node) || channel.property == Property::Weights {
+             continue;
+         }
+-        key_count = key_count.saturating_add(channel.keys.len());
+-        if key_count > MAX_RELEVANT_KEYS {
++        *key_count = key_count.saturating_add(channel.keys.len());
++        if *key_count > MAX_RELEVANT_KEYS {
+             return Err("Подсказки: предел 200 000 ключей");
+         }
+         let components = if channel.property == Property::Rotation {
+@@ -351,58 +504,7 @@
+         }
+         channels.push(channel);
+     }
+-    let mut hash = DefaultHasher::new();
+-    selected.hash(&mut hash);
+-    scope.hash(&mut hash);
+-    ghosts.hash(&mut hash);
+-    project.fps.hash(&mut hash);
+-    clip_index.hash(&mut hash);
+-    clip.duration.to_bits().hash(&mut hash);
+-    for node in &selected_nodes {
+-        node.id.hash(&mut hash);
+-        node.parent.hash(&mut hash);
+-        node.visible.hash(&mut hash);
+-        node.locked.hash(&mut hash);
+-        node.is_joint.hash(&mut hash);
+-        for value in node
+-            .transform
+-            .translation
+-            .to_array()
+-            .into_iter()
+-            .chain(node.transform.rotation.to_array())
+-            .chain(node.transform.scale.to_array())
+-        {
+-            value.to_bits().hash(&mut hash);
+-        }
+-    }
+-    joints.hash(&mut hash);
+-    for channel in &channels {
+-        channel.node.hash(&mut hash);
+-        (channel.property as u8).hash(&mut hash);
+-        (channel.interpolation as u8).hash(&mut hash);
+-        channel.keys.len().hash(&mut hash);
+-        for key in &channel.keys {
+-            key.time.to_bits().hash(&mut hash);
+-            hash_values(&mut hash, &key.value);
+-            for tangent in [&key.in_tangent, &key.out_tangent] {
+-                tangent.is_some().hash(&mut hash);
+-                if let Some(values) = tangent {
+-                    hash_values(&mut hash, values);
+-                }
+-            }
+-        }
+-    }
+-    Ok(Inputs {
+-        signature: hash.finish(),
+-        selected,
+-        selected_locked,
+-        fps: project.fps,
+-        duration: clip.duration,
+-        nodes: selected_nodes,
+-        channels,
+-        path_ancestors,
+-        joints,
+-    })
++    Ok(channels)
+ }
+ 
+ fn ancestors(id: NodeId, nodes: &BTreeMap<NodeId, &Node>) -> Result<Vec<NodeId>, &'static str> {
+@@ -433,6 +535,10 @@
+             .map(|source| {
+                 let mut node = Node::new(source.id, "");
+                 node.parent = source.parent;
++                node.curve_binding = source.curve_binding;
++                node.fx = source.fx;
++                node.camera = source.camera;
++                if self.curve_targets.contains(&source.id) { node.curve = source.curve.clone(); }
+                 node.transform = source.transform;
+                 node.is_joint = source.is_joint;
+                 node.visible = source.visible;
+@@ -462,17 +568,15 @@
+             nodes,
+             fps: self.fps,
+             duration: self.duration,
+-            clips: vec![Clip {
+-                name: String::new(),
+-                duration: self.duration,
+-                channels: self.channels.into_iter().cloned().collect(),
+-            }],
++            clips: std::iter::once((self.duration,self.channels)).chain(self.layer_clips)
++                .map(|(duration,channels)| Clip { name: String::new(), duration, channels: channels.into_iter().cloned().collect() }).collect(),
++            animation_layers: self.layers,
+             ..Project::default()
+         };
+         Source {
+             project,
+             selected: self.selected,
+-            selected_locked: self.selected_locked,
++            selected_locked: self.selected_locked, clip_index: self.clip_index,
+             path_ancestors: self.path_ancestors,
+             joints: self.joints,
+             edges,
+@@ -481,25 +585,57 @@
+ }
+ fn sample_path(source: &Source, range: [u32; 2]) -> PathSamples {
+     let count = ((range[1] as u64 - range[0] as u64 + 1).min(MAX_PATH_SAMPLES as u64)) as usize;
+-    let points: Vec<_> = (0..count)
+-        .map(|i| {
+-            let frame = range[0] as f64
+-                + (range[1] - range[0]) as f64 * i as f64 / (count.saturating_sub(1).max(1)) as f64;
+-            let point = source
+-                .project
+-                .evaluated(Some(0), frame / source.project.fps as f64)
+-                .ok()
+-                .and_then(|e| e.global.get(&source.selected).map(|m| m.w_axis.truncate()))
+-                .filter(|p| p.is_finite());
+-            (frame, point)
+-        })
+-        .collect();
++    let fps = f64::from(source.project.fps);
++    let t0 = f64::from(range[0]) / fps;
++    let t1 = (f64::from(range[1]) / fps).min(source.project.duration);
++    let channel = source.project.clips[0].channels.iter().find(|c| c.node == source.selected && c.property == Property::Translation);
++    // Keep actual key times, including subframes. Limit independent evaluations per redraw.
++    let mut times: Vec<(f64,Option<usize>)> = vec![(t0,None),(t1,None)];
++    if let Some(channel) = channel {
++        let first = channel.keys.partition_point(|k| k.time < t0);
++        let last = channel.keys.partition_point(|k| k.time <= t1);
++        let n = last.saturating_sub(first);
++        let shown = n.min(MAX_PATH_SAMPLES-2);
++        for i in 0..shown {
++            let index = first + i * (n-1) / shown.saturating_sub(1).max(1);
++            times.push((channel.keys[index].time, Some(index)));
++        }
++    }
++    times.sort_by(|a,b| a.0.total_cmp(&b.0));
++    times.dedup_by(|next,prev| {
++        if prev.0 == next.0 { prev.1 = prev.1.or(next.1); true } else { false }
++    });
++    let regular: Vec<_> = (1..count.saturating_sub(1)).map(|i| t0+(t1-t0)*i as f64/(count-1) as f64)
++        .filter(|t| times.binary_search_by(|x| x.0.total_cmp(t)).is_err()).collect();
++    let extra = regular.len().min(MAX_PATH_SAMPLES - times.len());
++    for i in 0..extra {
++        times.push((regular[(2*i+1)*regular.len()/(2*extra)],None));
++    }
++    times.sort_by(|a,b| a.0.total_cmp(&b.0));
++    let mut handles = Vec::new();
++    let empty = BTreeMap::new();
++    let points: Vec<_> = times.iter().map(|&(time,index)| {
++        let world = poseforge_core::evaluate_base(&source.project,Some(0),time,&empty).ok().and_then(|e| {
++            let global = e.global.get(&source.selected)?;
++            let world = global.w_axis.truncate();
++            if !world.is_finite() { return None; }
++            if let Some(index) = index.filter(|_| !source.selected_locked) {
++                let inverse_frame = e.local.get(&source.selected)?.matrix() * global.inverse();
++                let influence = key_influence(source,index);
++                if inverse_frame.is_finite() && influence.is_finite() && influence.abs()>1e-6 {
++                    handles.push(PathHandle { index,time,world,inverse_frame,influence });
++                }
++            }
++            Some(world)
++        });
++        (time*fps, world)
++    }).collect();
+     let breaks = points
+         .windows(2)
+         .map(|pair| {
+             let start = pair[0].0 / source.project.fps as f64;
+             let end = pair[1].0 / source.project.fps as f64;
+-            source.project.clips[0].channels.iter().any(|channel| {
++            source.project.clips.iter().flat_map(|c| &c.channels).any(|channel| {
+                 channel.interpolation == Interpolation::Step
+                     && source.path_ancestors.contains(&channel.node)
+                     && channel
+@@ -513,7 +649,22 @@
+         range,
+         points,
+         breaks,
+-    }
++        handles,
++    }
++}
++
++// Linear and additive translation layers determine how far a base key moves in the final pose.
++fn key_influence(source: &Source, index: usize) -> f32 {
++    let mut influence = 1.;
++    for layer in &source.project.animation_layers {
++        if !source.project.clips[layer.clip].channels.iter().any(|c| c.node == source.selected && c.property == Property::Translation) { continue; }
++        if layer.additive {
++            if layer.clip == 0 && index != 0 { influence += layer.weight; }
++        } else {
++            influence = influence * (1.-layer.weight) + if layer.clip == 0 { layer.weight } else { 0. };
++        }
++    }
++    influence
+ }
+ fn sample_ghost(source: &Source, frame: u32) -> GhostPose {
+     let Ok(evaluated) = source
+diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
+--- a/crates/app/src/app.rs
++++ b/crates/app/src/app.rs
+@@ -20,6 +20,8 @@
+ mod advanced_tools;
+ #[path = "animation_graph.rs"]
+ mod animation_graph;
++#[path = "trajectory.rs"]
++mod trajectory;
+ #[path = "animation_controls.rs"]
+ mod animation_controls;
+ #[cfg(test)]
+@@ -441,6 +443,7 @@
+     Timeline,
+     Keys(animation_controls::KeyDrag),
+     Graph(animation_graph::GraphDrag),
++    MotionKey(trajectory::MotionKeyDrag),
+     KeyBox(animation_controls::KeyBoxDrag),
+     Light(light_controls::LightDrag),
+     Slider(controls::SliderDrag),
+@@ -4214,6 +4217,7 @@
+         if !self.canvas_input_at(self.mouse) {
+             return;
+         }
++        if button == MouseButton::Left && self.motion_key_pointer_down() { return; }
+         if self.mask_pointer_down(button) { self.redraw(); return; }
+         if button == MouseButton::Left
+             && (self.modifier_grip_pointer_down()
+@@ -4444,6 +4448,7 @@
+             Some(Drag::SectionGrip(drag)) => self.update_section_grip(drag,p),
+             Some(Drag::Color(drag)) => self.update_color_drag(drag, p),
+             Some(Drag::Slider(drag)) => self.update_slider(drag, p),
++            Some(Drag::MotionKey(drag)) => self.update_motion_key(drag, p),
+             Some(Drag::Graph(drag)) => self.update_graph_drag(drag, p),
+             Some(Drag::Keys(drag)) => self.update_key_drag(drag, p),
+             Some(Drag::KeyBox(drag)) => self.update_key_box(drag, p),
+@@ -4600,6 +4605,7 @@
+             Some(Drag::Panel(_) | Drag::SceneHeight{..} | Drag::MaterialHeight{..}) => self.persist_preferences(),
+             Some(Drag::Material(drag)) => self.finish_material_drag(drag),
+             Some(Drag::Scene(drag)) => self.finish_scene_drag(drag),
++            Some(Drag::MotionKey(drag)) => self.finish_motion_key(drag),
+             Some(Drag::Graph(drag)) => self.finish_graph_drag(drag),
+             Some(Drag::Keys(drag)) => self.finish_key_drag(drag),
+             Some(Drag::KeyBox(drag)) => self.finish_key_box(drag),
+diff --git a/crates/app/src/asset_library.rs b/crates/app/src/asset_library.rs
+--- a/crates/app/src/asset_library.rs
++++ b/crates/app/src/asset_library.rs
+@@ -88,7 +88,6 @@
+             4 => {
+                 push("Студия примитивов".into(), "Добавить сцену", Icon::Scene, Action::AssetScene(0), Thumbnail::Image(AssetImage::Scene(0)), "сцена");
+                 push("Шарнирный манекен".into(), "Добавить сцену", Icon::Scene, Action::AssetScene(1), Thumbnail::Image(AssetImage::Scene(1)), "сцена персонаж");
+-                push("Ателье орбит".into(), "Добавить сцену", Icon::Scene, Action::AssetScene(2), Thumbnail::Image(AssetImage::Scene(2)), "сцена свет материалы кривые манекен");
+                 push("Открыть сцену…".into(), "Выбрать файл", Icon::Folder, Action::Open, Thumbnail::Open, "файл импорт");
+             }
+             5 => push("Камера".into(), "Добавить", Icon::Camera, Action::CreateCamera, Thumbnail::Image(AssetImage::Camera(Default::default())), "объектив"),
+@@ -338,8 +337,6 @@
+     match index {
+         0 => primitive_studio(),
+         1 => Ok(Project::demo()),
+-        2 => poseforge_io::load_project_bytes(include_bytes!("../../../examples/orbit-atelier.3dart"))
+-            .map_err(|e| format!("Сцена «Ателье орбит»: {e}")),
+         _ => Err("Сцена отсутствует в библиотеке".into()),
+     }
+ }
+diff --git a/crates/app/src/curve_controls.rs b/crates/app/src/curve_controls.rs
+--- a/crates/app/src/curve_controls.rs
++++ b/crates/app/src/curve_controls.rs
+@@ -9,6 +9,7 @@
+ #[derive(Default)]
+ pub(super) struct CurveState {
+     pub geometry_modifiers: Option<u64>,
++    pub expanded_modifiers: BTreeSet<(u64, u64)>,
+     pub active_curve_modifier: Option<(u64,u64)>,
+     pub drawing: bool,
+     pub edit_points: bool,
+diff --git a/crates/app/src/curve_tools.rs b/crates/app/src/curve_tools.rs
+--- a/crates/app/src/curve_tools.rs
++++ b/crates/app/src/curve_tools.rs
+@@ -18,10 +18,11 @@
+     }
+ 
+     fn curve_modifier_height(&self, owner: u64, row: &CurveModifier) -> f32 {
+-        33. + if self.curves.active_curve_modifier==Some((owner,row.id)) {row.fields().len() as f32 * 27.} else {0.}
++        33. + if self.curves.expanded_modifiers.contains(&(owner,row.id)) {row.fields().len() as f32 * 27.} else {0.}
+     }
+ 
+     pub(super) fn curve_stack_size(&self, owner: u64, curve: &CurveData) -> (f32,f32) {
++        if curve.modifiers.is_empty() { return (0., 0.); }
+         let q = self.modifier_query().trim().to_lowercase();
+         let full: f32 = curve.modifiers.iter().filter(|m| self.curve_modifier_matches(m,&q))
+             .map(|m| self.curve_modifier_height(owner,m)).sum();
+@@ -59,8 +60,18 @@
+         let Some(index) = curve.modifiers.iter().position(|m| m.id==row) else { return; };
+         if remove { curve.modifiers.remove(index); }
+         else { curve.modifiers[index].enabled = !curve.modifiers[index].enabled; }
+-        if self.save_curve_stack(owner,curve) && remove && self.curves.active_curve_modifier==Some((owner,row)) {
+-            self.curves.active_curve_modifier=None;
++        let empty = curve.modifiers.is_empty();
++        if self.save_curve_stack(owner,curve) && remove {
++            self.curves.expanded_modifiers.remove(&(owner,row));
++            if self.curves.active_curve_modifier == Some((owner,row)) {
++                self.curves.active_curve_modifier = None;
++            }
++            if empty && self.curves.modifier_query.as_ref().is_some_and(|(id,_)| *id == owner) {
++                self.curves.modifier_query = None;
++            }
++            if self.curve_stack_context().is_some_and(|(id,_)| id == owner) {
++                self.procedural.scroll = self.procedural.scroll.min(self.modifier_scroll_max());
++            }
+         }
+     }
+ 
+@@ -111,7 +122,7 @@
+         }
+         let (owner,id)=match a {
+             C::AddModifier(o,_)=>(o,0),
+-            C::ModifierRow(o,id)|C::ModifierToggle(o,id)|C::ModifierRemove(o,id)|C::ModifierReset(o,id)
++            C::ModifierRow(o,id)|C::ModifierExpand(o,id)|C::ModifierToggle(o,id)|C::ModifierRemove(o,id)|C::ModifierReset(o,id)
+                 |C::ModifierCopy(o,id)|C::ModifierApply(o,id)|C::ModifierField(o,id,_)|C::ModifierGrip(o,id)=>(o,id),_=>return false,
+         };
+         let Some((_,source))=self.selected_curve().filter(|(o,_)|*o==owner) else{return true;};
+@@ -125,6 +136,7 @@
+             match c.add_curve_modifier(kind) {
+                 Ok(new)=>{
+                     if self.save_curve_stack(owner,c) {
++                        self.curves.expanded_modifiers.insert((owner,new));
+                         self.curves.active_curve_modifier=Some((owner,new));
+                         self.scene_tools.material_expanded.insert(owner);
+                         self.scene_tools.closed_branches.remove(&(owner,ui::SceneBranch::SplineModifiers));
+@@ -137,19 +149,42 @@
+         }
+         let Some(index)=c.modifiers.iter().position(|m|m.id==id) else{return true;};
+         let m=&mut c.modifiers[index];
++        let mut copied = None;
+         match a {
+-            C::ModifierRow(..)=>{self.curves.active_curve_modifier=(self.curves.active_curve_modifier!=Some((owner,id))).then_some((owner,id));self.reveal_curve_modifier(owner,id);return true;}
++            C::ModifierRow(..) => { self.curves.active_curve_modifier = Some((owner,id)); return true; }
++            C::ModifierExpand(..) => {
++                self.curves.active_curve_modifier = Some((owner,id));
++                if !self.curves.expanded_modifiers.remove(&(owner,id)) {
++                    self.curves.expanded_modifiers.insert((owner,id));
++                }
++                self.reveal_curve_modifier(owner,id);
++                return true;
++            }
+             C::ModifierGrip(..)=>{self.drag=Some(Drag::Curve(super::curve_controls::CurveDrag::Modifier{owner,row:id,start:self.mouse}));self.drag_button=Some(MouseButton::Left);return true;}
+             C::ModifierField(_,_,field)=>{if let Some(value)=m.fields().into_iter().find(|f|f.0==field){self.input(Action::Curve(a),ui::number_caption(value.2 as f64));}return true;}
+             C::ModifierReset(..)=>*m=CurveModifier {enabled:m.enabled,..CurveModifier::new(id,m.kind)},
+             C::ModifierCopy(..)=>{
+                 let mut copy=m.clone();
+-                match c.add_curve_modifier(copy.kind) {Ok(new)=>{copy.id=new;c.modifiers.pop();c.modifiers.insert(index+1,copy);self.curves.active_curve_modifier=Some((owner,new));},Err(e)=>{self.status=e.to_string();return true;}}
++                match c.add_curve_modifier(copy.kind) {Ok(new)=>{copy.id=new;c.modifiers.pop();c.modifiers.insert(index+1,copy);copied=Some(new);},Err(e)=>{self.status=e.to_string();return true;}}
+             }
+             C::ModifierApply(..)=>match c.apply_curve_modifier(id){Ok(curve)=>c=curve,Err(e)=>{self.status=e.to_string();return true;}},
+             _=>return true,
+         }
+         if self.save_curve_stack(owner,c) {
++            if let Some(new) = copied {
++                if self.curves.expanded_modifiers.contains(&(owner,id)) {
++                    self.curves.expanded_modifiers.insert((owner,new));
++                }
++                self.curves.active_curve_modifier = Some((owner,new));
++            }
++            if matches!(a, C::ModifierApply(..)) {
++                let remaining = &self.editor.project.node(owner).unwrap().curve.as_ref().unwrap().modifiers;
++                self.curves.expanded_modifiers.retain(|(n,row)| *n != owner || remaining.iter().any(|m| m.id == *row));
++                if self.curves.active_curve_modifier.is_some_and(|(n,row)| n == owner && !remaining.iter().any(|m| m.id == row)) {
++                    self.curves.active_curve_modifier = None;
++                }
++                if remaining.is_empty() { self.curves.modifier_query = None; self.procedural.scroll = 0.; }
++            }
+             if let Some((o,row))=self.curves.active_curve_modifier.filter(|(o,_)| *o==owner) {
+                 self.reveal_curve_modifier(o,row);
+             }
+@@ -160,6 +195,7 @@
+         let enabled=self.modifier_editable(id);let p=u.palette();
+         if enabled && c.modifiers.len()<16 {u.quiet_button([x,y,w,26.],"+ Добавить модификатор",Action::DropdownOpen(DropdownKind::CurveModifierAdd(id)),false);}
+         else {u.disabled_button([x,y,w,26.],"+ Добавить модификатор");}
++        if c.modifiers.is_empty() { return; }
+         let top=y+32.;
+         let (page,maximum)=self.curve_stack_size(id,c);
+         let offset=self.procedural.scroll.clamp(0.,maximum);
+@@ -175,16 +211,17 @@
+         let mut found=false;
+         for m in c.modifiers.iter().filter(|m| self.curve_modifier_matches(m,&query)) {
+             found=true;
+-            let open=self.curves.active_curve_modifier==Some((id,m.id));
++            let open=self.curves.expanded_modifiers.contains(&(id,m.id));
+             let fields=m.fields();let height=29.+if open {fields.len() as f32*27.}else{0.};
+             if y>=bounds[1]+page {break;}
+             if y+height<=bounds[1] {y+=height+4.;continue;}
+             u.surface([x,y,w,height],p.panel);
++            if self.curves.active_curve_modifier == Some((id,m.id)) { u.surface_outline([x,y,w,height],p.accent); }
+             let row=Action::Curve(C::ModifierRow(id,m.id));
+             let rect=[x,y,w,28.];u.hits.push(ui::Hit{rect,action:row.clone()});
+             for dy in [8.,13.,18.] {u.rounded_rect([x+6.,y+dy,2.7,2.7],p.muted,1.35);}
+             if enabled {u.hits.push(ui::Hit{rect:[x,y,15.,27.],action:Action::Curve(C::ModifierGrip(id,m.id))});}
+-            u.disclosure_button([x+14.,y+2.,16.,24.],Some(row),open);
++            u.disclosure_button([x+14.,y+2.,16.,24.],Some(Action::Curve(C::ModifierExpand(id,m.id))),open);
+             modifier_icon(m.kind).draw(u,[x+32.,y+6.,16.,16.],p.muted);
+             let title=if w>=310. {m.kind.label()} else {match m.kind {
+                 K::Wave=>"Волна",K::Smooth=>"Сглаживание",K::Resample=>"Число точек",K::Reverse=>"Направление", K::Mesh=>"Меш", _=>m.kind.label(),
+@@ -210,7 +247,7 @@
+             y+=height+4.;
+         }
+         if !found {
+-            u.fitted_label([x+5.,bounds[1]+8.,w-10.,18.],if c.modifiers.is_empty() {"Нет модификаторов"} else {"Модификаторы не найдены"},11.,p.muted);
++            u.fitted_label([x+5.,bounds[1]+8.,w-10.,18.],"Модификаторы не найдены",11.,p.muted);
+         }
+         clip_scrolled(u,start,bounds,0.);
+         if maximum>0. {
+diff --git a/crates/app/src/icons.rs b/crates/app/src/icons.rs
+--- a/crates/app/src/icons.rs
++++ b/crates/app/src/icons.rs
+@@ -57,7 +57,7 @@
+     Hand,
+     Fracture,
+     AxisSpace,
+-    Curve, CurveModifiers, SplitTone,
++    Curve, CurveModifiers, CurveGeometry, SplitTone,
+     CurveCircle,
+     Library,
+     Move,
+@@ -250,6 +250,11 @@
+                 geometry.closed(&[[2.,9.],[12.,3.],[22.,9.],[12.,15.]]);
+                 geometry.path(&[[2.,9.],[2.,15.],[12.,21.],[22.,15.],[22.,9.]]);
+                 geometry.path(&[[12.,15.],[12.,21.]]);
++            }
++            Self::CurveGeometry => {
++                geometry.closed(&[[2.,10.],[7.,7.],[12.,10.],[12.,16.],[7.,19.],[2.,16.]]);
++                geometry.path(&[[7.,7.],[15.,3.],[20.,6.],[20.,12.],[12.,16.]]);
++                geometry.path(&[[12.,10.],[20.,6.]]);
+             }
+             Self::CurveModifiers => {
+                 geometry.path(&[[2.,16.],[5.,16.],[8.,14.],[11.,9.],[14.,7.],[21.,7.]]);
+diff --git a/crates/app/src/locale/translations.rs b/crates/app/src/locale/translations.rs
+--- a/crates/app/src/locale/translations.rs
++++ b/crates/app/src/locale/translations.rs
+@@ -1,6 +1,8 @@
+ //! Offline UI catalog keyed by the shared English message. Columns are de, ko, ja and zh-Hans.
+ #[rustfmt::skip]
+ pub(super) static TEXT: &[(&str, [&str; 4])] = &[
++    ("Drag a diamond to edit the motion path", ["Eine Raute ziehen, um die Bewegungsbahn zu ändern", "마름모를 드래그하여 이동 경로 편집", "ひし形をドラッグしてモーションパスを編集", "拖动菱形以编辑运动路径"]),
++    ("Edit motion path", ["Bewegungsbahn bearbeiten", "이동 경로 편집", "モーションパスを編集", "编辑运动路径"]),
+     ("Duplicate camera effect", ["Kameraeffekt duplizieren", "카메라 효과 복제", "カメラエフェクトを複製", "复制相机效果"]),
+     ("Ribbon along curve", ["Band entlang der Kurve", "커브를 따라 리본 생성", "カーブに沿ってリボンを生成", "沿曲线生成带状网格"]),
+     ("Ribbon width, m", ["Bandbreite, m", "리본 너비, m", "リボンの幅, m", "条带宽度, m"]),
+@@ -1243,6 +1245,8 @@
+     ("Duplicate IDs: {0}", ["Doppelte IDs: {0}", "중복 ID: {0}", "重複ID: {0}", "复制身份证:{0}"]),
+     ("Duplicate bone name: {0}", ["Doppelte Knochenbezeichnung: {0}", "중복 뼈 이름: {0}", "重複骨名: {0}", "复制骨名:{0}"]),
+     ("Duplicate branch", ["Zweigniederlassung", "중복 지점", "重複ブランチ", "复制分支"]),
++    ("Drag a diamond to edit the motion path", ["Eine Raute ziehen, um die Bewegungsbahn zu ändern", "마름모를 드래그하여 이동 경로 편집", "ひし形をドラッグしてモーションパスを編集", "拖动菱形以编辑运动路径"]),
++    ("Edit motion path", ["Bewegungsbahn bearbeiten", "이동 경로 편집", "モーションパスを編集", "编辑运动路径"]),
+     ("Duplicate camera effect", ["Doppelter Kameraeffekt", "Duplicate 사진기 효력", "重複カメラ効果", "复制相机效果"]),
+     ("Duplicate clip", ["Clip duplizieren", "클립 복제", "クリップを複製", "创建剪辑副本"]),
+     ("Duplicate light", ["Licht duplizieren", "라이트를 복제", "ライトを複製", "复制光线"]),
+diff --git a/crates/app/src/localization.rs b/crates/app/src/localization.rs
+--- a/crates/app/src/localization.rs
++++ b/crates/app/src/localization.rs
+@@ -308,6 +308,8 @@
+     ("Основной свет","Key light"),("Точечный","Point"),("Направленный","Directional"),("Площадь","Area"),
+     ("Солнце","Sun"),("Радиус","Radius"),("Угол","Angle"),("Дальность","Range"),("Мягкость","Softness"),
+     ("Плоскость","Plane"),("Куб","Cube"),("Сфера","Sphere"),("Цилиндр","Cylinder"),("Конус","Cone"),("Тор","Torus"),
++    ("Перетащите ромб, чтобы изменить траекторию","Drag a diamond to edit the motion path"),
++    ("Изменить траекторию","Edit motion path"),
+     ("Геометрия","Geometry"),("Сегменты","Segments"),("Нормали","Normals"),("Сглаживание","Smoothing"),
+     ("Вершины","Vertices"),("Рёбра","Edges"),("Грани","Faces"),("Выбрать всё","Select all"),("Снять выделение","Deselect all"),
+     ("Отразить","Mirror"),("Разделить","Split"),("Объединить","Join"),("Экструзия","Extrude"),("Фаска","Bevel"),
+diff --git a/crates/app/src/material_interaction_tests.rs b/crates/app/src/material_interaction_tests.rs
+--- a/crates/app/src/material_interaction_tests.rs
++++ b/crates/app/src/material_interaction_tests.rs
+@@ -1098,3 +1098,43 @@
+     assert!(p.material(1).unwrap().group.is_none());p.validate().unwrap();
+     a.action(Action::Undo);assert_eq!(a.editor.project,before);
+ }
++
++#[test]
++fn node_parameter_sliders_edit_undo_cancel_and_reset_in_the_right_panel() {
++    use poseforge_core::{MaterialNode,MaterialNodeKind};
++    use ui::NodeAction as N;
++    let mut a=material_app();
++    a.height=1250.;
++    a.action(Action::Node(N::Open));
++    let graph=a.editor.project.materials[0].graph.as_mut().unwrap();
++    graph.nodes.push(MaterialNode::new(77,MaterialNodeKind::ColorRamp,[80.,100.]));
++    a.nodes.selected=77;
++    let field=Action::Node(N::Value(6));
++    let snapshot=a.editor.project.clone();
++    let undo=a.editor.undo_len();
++    let grab=|a:&mut App| {
++        a.ui=a.build_ui();
++        let hit=a.ui.hits.iter().find(|h| matches!(&h.action,Action::Slide(f,_,_) if **f==field)).unwrap();
++        a.mouse=[hit.rect[0]+hit.rect[2]*0.5,hit.rect[1]+hit.rect[3]*0.5];
++        a.slider_click=None;
++        a.mouse_down(MouseButton::Left);
++        assert!(matches!(a.drag,Some(Drag::Slider(_))));
++    };
++    grab(&mut a);
++    a.mouse_move([a.mouse[0]-46.,a.mouse[1]]);
++    assert_ne!(a.editor.project,snapshot);
++    a.action(Action::Cancel);
++    assert_eq!(a.editor.project,snapshot);
++    grab(&mut a);
++    a.mouse_move([a.mouse[0]-36.,a.mouse[1]]);
++    a.mouse_up(MouseButton::Left);
++    assert_eq!(a.editor.undo_len(),undo+1);
++    let current=a.editor.project.materials[0].graph.as_ref().unwrap();
++    assert!(current.nodes[0].secondary[0]<1.);
++    assert_eq!(current.nodes[0].secondary[1..],[1.;3]);
++    a.reset_number(field);
++    assert_eq!(a.editor.project,snapshot);
++    a.nodes.selected=0;
++    let u=a.build_ui();
++    assert!(u.hits.iter().any(|h| matches!(&h.action,Action::Slide(f,_,_) if **f==Action::Node(N::MaterialDefault(2)))));
++}
+diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_controls.rs
+--- a/crates/app/src/modifier_controls.rs
++++ b/crates/app/src/modifier_controls.rs
+@@ -377,6 +377,18 @@
+             self.procedural.marked=ids.iter().map(|&m|(node,m)).collect();
+         }
+     }
++    pub(super) fn modifier_disclosures(&self, owner: u64, ids: &BTreeSet<u64>) -> Vec<(u64,bool)> {
++        self.editor.project.node(owner).into_iter().flat_map(|n| &n.modifiers)
++            .filter(|m| ids.contains(&m.id)).map(|m| (m.id,self.procedural.expanded.contains(&(owner,m.id)))).collect()
++    }
++    pub(super) fn select_transferred_modifiers(&mut self, source: u64, target: u64, previous: &[(u64,bool)], rows: &[u64], copy: bool) {
++        for (&(old,open), &row) in previous.iter().zip(rows) {
++            if source != target && !copy { self.procedural.expanded.remove(&(source,old)); }
++            if open { self.procedural.expanded.insert((target,row)); }
++            else { self.procedural.expanded.remove(&(target,row)); }
++        }
++        self.select_modifier_group(target,rows);
++    }
+     fn modifier_click(&mut self,node:u64,id:u64) {
+         let list:Vec<_>=self.editor.project.node(node).into_iter().flat_map(|n|&n.modifiers).map(|m|m.id).collect();
+         let Some(end)=list.iter().position(|x|*x==id) else{return;};
+@@ -442,18 +454,13 @@
+         }
+         if self.editor.project.node(node).is_some_and(|n|n.curve.is_some()) {
+             self.curves.geometry_modifiers=Some(node);
+-            self.scene_tools.closed_branches.remove(&(node,ui::SceneBranch::CurveGeometry));
+         }
+         self.procedural.selected = Some((node, id));
+         self.procedural.marked=BTreeSet::from([(node,id)]);
+         self.procedural.anchor=Some((node,id));
+-        self.procedural.expanded.insert((node,id));
+         let modifier = self.editor.project.node(node).unwrap().modifiers.iter().find(|m| m.id==id).unwrap();
+         if !self.modifier_matches(modifier, &self.procedural.query.trim().to_lowercase()) { self.procedural.query.clear(); }
+         self.reveal_modifier_card(node,id);
+-        self.scene_tools.material_expanded.insert(node);
+-        self.scene_tools.closed_branches.remove(&(node,ui::SceneBranch::Modifiers));
+-        self.collapsed.remove(&node);
+         self.set_properties_tab(8);
+         self.preferences.right_panel = true;
+         self.inspector_scroll = 0.;
+@@ -478,7 +485,7 @@
+             if let Some(folder)=self.selected_modifier_folder() {
+                 if !self.folder_modifiers_editable(folder) {return;}
+                 let r=self.editor.add_folder_modifier(folder,kind);
+-                if let Some((owner,row))=self.result(r) {self.select_modifier(owner,row);self.update_dirty();self.invalidate();}
++                if let Some((owner,row))=self.result(r) {self.procedural.expanded.insert((owner,row));self.select_modifier(owner,row);self.update_dirty();self.invalidate();}
+                 return;
+             }
+         }
+@@ -516,6 +523,7 @@
+                 let region=if capture {match self.array_elements(node){Ok(v)=>Some(v),Err(e)=>{self.status=e.to_string();return;}}} else {None};
+                 let result = self.editor.add_modifier_with_selection(node,kind,region);
+                 if let Some(id) = self.result(result) {
++                    self.procedural.expanded.insert((node,id));
+                     self.select_modifier(node, id);
+                 }
+             }
+@@ -545,9 +553,10 @@
+             }
+             M::Duplicate(_, id) => {
+                 let ids = self.modifier_targets_for_action(node, id);
++                let disclosures = self.modifier_disclosures(node,&ids);
+                 let result = self.editor.transfer_modifiers(node, &ids, node, None, true);
+                 if let Some(inserted) = self.result(result) {
+-                    self.select_modifier_group(node, &inserted);
++                    self.select_transferred_modifiers(node,node,&disclosures,&inserted,true);
+                 }
+             }
+             M::Apply(_) => {
+@@ -940,7 +949,7 @@
+             return 219. + 76. * count as f32;
+         }
+         let curve_selector=if let Some((id,c))=self.selected_curve().filter(|(id,_)|self.modifier_context_owner()==Some(*id)) {
+-            if !self.curve_mesh_target(id) { return 273.+if c.has_mesh_output(){31.}else{0.}+self.curve_stack_size(id,c).0; }
++            if !self.curve_mesh_target(id) { return (if c.modifiers.is_empty() { 209. } else { 273. + self.curve_stack_size(id,c).0 }) + if c.has_mesh_output() { 31. } else { 0. }; }
+             31.
+         } else {0.};
+         let top = 219. + curve_selector + if self.authoring.editing.is_some() { 74. } else { 0. };
+@@ -968,7 +977,7 @@
+         if let Some(c)=node.curve.as_ref() {
+             if c.has_mesh_output() {
+                 let half=(w-4.)*0.5;
+-                for (i,label) in ["Кривая","Меш"].into_iter().enumerate() {u.quiet_icon_button([x+i as f32*(half+4.),y,half,25.],label,Action::Curve(ui::CurveAction::ModifierTarget(i==1)),self.curve_mesh_target(node.id)==(i==1),if i==1{Icon::Object}else{Icon::CurveModifiers});}
++                for (i,label) in ["Кривая","Геометрия"].into_iter().enumerate() {u.quiet_icon_button([x+i as f32*(half+4.),y,half,25.],label,Action::Curve(ui::CurveAction::ModifierTarget(i==1)),self.curve_mesh_target(node.id)==(i==1),if i==1{Icon::CurveGeometry}else{Icon::CurveModifiers});}
+                 y+=31.;
+             }
+             if !self.curve_mesh_target(node.id) {self.draw_curve_stack(u,x,y,w,node.id,c);return;}
+diff --git a/crates/app/src/modifier_controls_tests.rs b/crates/app/src/modifier_controls_tests.rs
+--- a/crates/app/src/modifier_controls_tests.rs
++++ b/crates/app/src/modifier_controls_tests.rs
+@@ -908,3 +908,18 @@
+     assert!(a.editor.project.folder_modifier_node(101).is_some());
+     assert!(a.editor.undo());assert_eq!(a.editor.project,before);
+ }
++
++#[test]
++fn selecting_editing_and_copying_a_closed_mesh_modifier_keep_it_closed() {
++    let mut a=app();
++    let row=add(&mut a,K::Bevel);
++    a.modifier_action(M::Expand(1,row));
++    a.modifier_action(M::Select(1,row));
++    a.apply_field_value(Action::Modifier(M::Field(1,row,1)),"0.07").unwrap();
++    a.modifier_action(M::Toggle(1,row));
++    a.modifier_action(M::Duplicate(1,row));
++    let (_,copy)=a.procedural.selected.unwrap();
++    assert_ne!(copy,row);
++    assert!(!a.procedural.expanded.contains(&(1,row)));
++    assert!(!a.procedural.expanded.contains(&(1,copy)));
++}
+diff --git a/crates/app/src/node_editor.rs b/crates/app/src/node_editor.rs
+--- a/crates/app/src/node_editor.rs
++++ b/crates/app/src/node_editor.rs
+@@ -1,6 +1,6 @@
+ //! Material DAG authoring. Click or drag an output to an input; edits use the document history.
+ use super::{clip_scrolled, App, Drag};
+-use crate::ui::{self, Action, Hit, NodeAction, Ui};
++use crate::ui::{self, Action, Hit, NodeAction, SliderRange, Ui};
+ use poseforge_core::{MaterialGraph, MaterialNode, MaterialNodeKind, MAX_MATERIAL_NODES};
+ use winit::{
+     event::MouseButton,
+@@ -44,6 +44,22 @@
+             inspector_scroll: 0.,
+         }
+     }
++}
++
++fn value_control(kind: MaterialNodeKind, field: usize, value: f32) -> Option<(&'static str, SliderRange)> {
++    use MaterialNodeKind::*;
++    let (label, lo, hi, step): (_, f64, f64, f64) = match (kind,field) {
++        (Color | ColorRamp, 0..=3) => (["R","G","B","Альфа"][field], 0., 1., 0.01),
++        (ColorRamp, 6..=9) => (["R","G","B","Альфа"][field-6], 0., 1., 0.01),
++        (Coordinates, 0..=3) => (["Повтор U","Повтор V","Сдвиг U","Сдвиг V"][field], -4., 4., 0.01),
++        (Checker | Noise, 0) => ("Масштаб", 0.01, 32., 0.05),
++        (Mix, 0) => ("Фактор", 0., 1., 0.01),
++        (Multiply | Add | Screen, 0) => ("B без связи", 0., 4., 0.01),
++        (Bump | NormalMap, 0) => ("Сила", 0., 10., 0.01),
++        (Value, 0) => ("Значение", 0., 4., 0.01),
++        _ => return None,
++    };
++    Some((label, SliderRange::new(lo.min(value.into()), hi.max(value.into()), step)))
+ }
+ 
+ fn position(graph: &MaterialGraph, id: u32) -> Option<[f32; 2]> {
+@@ -218,7 +234,7 @@
+             self.status = label.into();
+         }
+     }
+-    fn node_material_field(&self,slot:usize)->Option<(Action,String)>{
++    pub(super) fn node_material_field(&self,slot:usize)->Option<(Action,String)>{
+         let material=self.editor.project.material(self.nodes.material?)?;
+         let graph=material.graph.as_ref()?;
+         if graph.enabled && graph.outputs.get(slot)?.is_some(){return None;}
+@@ -229,6 +245,22 @@
+         1=>0,2=>1,4=>2,6=>7,7=>3,_=>return None};
+         Some((Action::SurfaceMaterialNumber(field),ui::number_caption(super::surfaces::material_number(material,field).into())))
+     }
++    pub(super) fn node_number_default(&self, action: NodeAction) -> Option<f64> {
++        let graph = self.node_graph()?;
++        match action {
++            NodeAction::MaterialDefault(slot) => self.number_default(&self.node_material_field(slot)?.0),
++            NodeAction::Position(axis) if self.nodes.selected == 0 => MaterialGraph::default().output_position.get(axis).map(|v| f64::from(*v)),
++            NodeAction::Position(axis) if axis < 2 => Some(0.),
++            NodeAction::Value(field) => {
++                let kind = graph.nodes.iter().find(|n| n.id == self.nodes.selected)?.kind;
++                value_control(kind,field,0.)?;
++                let defaults = MaterialNode::new(1,kind,[0.;2]);
++                Some(f64::from(if field >= 6 {defaults.secondary[field-6]} else {defaults.value[field]}))
++            }
++            _ => None,
++        }
++    }
++
+     pub(super) fn node_action(&mut self, action: NodeAction) {
+         if action == NodeAction::Open {
+             let Some(id) = self.selected_material_id() else {
+@@ -468,6 +500,8 @@
+                     ])
+                 } else if field == 4 {
+                     super::surfaces::color_hex([node.value[0], node.value[1], node.value[2]])
++                } else if (6..=9).contains(&field) && node.kind == MaterialNodeKind::ColorRamp {
++                    format!("{:.5}",node.secondary[field-6])
+                 } else if let Some(v) = node.value.get(field) {
+                     format!("{v:.5}")
+                 } else {
+@@ -476,610 +510,24 @@
+                 self.input(Action::Node(action), value);
+             }
+             NodeAction::MaterialDefault(slot)=>{
+-                if let Some((_,value))=self.node_material_field(slot){self.input(Action::Node(action),value);}
+-            }
+-            NodeAction::Position(axis) => {
+-                let Some(p) = self
+-                    .node_graph()
+-                    .and_then(|g| position(g, self.nodes.selected))
+-                else {
+-                    return;
+-                };
+-                if let Some(v) = p.get(axis) {
+-                    self.input(Action::Node(action), format!("{v:.2}"));
+-                }
+-            }
+-        }
+-    }
+-    pub(super) fn node_confirm(&mut self, action: &Action, value: &str) -> Result<bool, String> {
+-        let Action::Node(command) = action else {
+-            return Ok(false);
+-        };
+-        let id = self.nodes.selected;
+-        let material = self.nodes.material.ok_or("Граф закрыт")?;
+-        if self.selected_material_id() != Some(material) || self.material_locked() {
+-            return Err("Материал недоступен".into());
+-        }
+-        if let NodeAction::MaterialDefault(slot)=command{
+-            let (field,_)=self.node_material_field(*slot).ok_or("Вход управляется узлом")?;
+-            if matches!(field,Action::Studio(_)){return self.studio_confirm(&field,value);}
+-            return self.surface_confirm(field,value);
+-        }
+-        let mut graph = self.node_graph().ok_or("Граф недоступен")?.clone();
+-        match *command {
+-            NodeAction::Position(axis) => {
+-                let target = position_mut(&mut graph, id)
+-                    .and_then(|p| p.get_mut(axis))
+-                    .ok_or("Узел недоступен")?;
+-                *target = super::surfaces::number(value, -10000., 10000.)?;
+-            }
+-            NodeAction::Value(field) => {
+-                let node = graph
+-                    .nodes
+-                    .iter_mut()
+-                    .find(|n| n.id == id)
+-                    .ok_or("Узел недоступен")?;
+-                if field == 5 && node.kind == MaterialNodeKind::ColorRamp {
+-                    let color = super::surfaces::parse_color(value)?;
+-                    node.secondary[..3].copy_from_slice(&color);
+-                } else if field == 4
+-                    && matches!(
+-                        node.kind,
+-                        MaterialNodeKind::Color | MaterialNodeKind::ColorRamp
+-                    )
+-                {
+-                    let color = super::surfaces::parse_color(value)?;
+-                    node.value[..3].copy_from_slice(&color);
+-                } else {
+-                    let range = match node.kind {
+-                        MaterialNodeKind::Color
+-                        | MaterialNodeKind::ColorRamp
+-                        | MaterialNodeKind::Mix => (0., 1.),
+-                        MaterialNodeKind::Coordinates => (-1000., 1000.),
+-                        MaterialNodeKind::Bump | MaterialNodeKind::NormalMap => (0., 10.),
+-                        MaterialNodeKind::Checker | MaterialNodeKind::Noise => (0.01, 1000.),
+-                        _ => (0., 10000.),
++                if let Some((field,value)) = self.node_material_field(slot) {
++                    let action = Action::Node(NodeAction::MaterialDefault(slot));
++                    let material = self.editor.project.material(self.nodes.material.unwrap()).unwrap();
++                    let numeric = match field {
++                        Action::SurfaceMaterialNumber(n) => {
++                            let (lo,hi) = match n { 7 => (1.,3.), 3 => (0.,4.), _ => (0.,1.) };
++                            Some((super::surfaces::material_number(material,n),lo,hi))
++                        }
++                        Action::Studio(_) => Some((material.transmission,0.,1.)),
++                        _ => None,
+                     };
+-                    *node.value.get_mut(field).ok_or("Параметр недоступен")? =
+-                        super::surfaces::number(value, range.0, range.1)?;
+-                }
+-            }
+-            _ => return Ok(false),
+-        }
+-        graph.compile().map_err(|e| e.to_string())?;
+-        let result = self.editor.transact("Параметр узла", |p| {
+-            p.materials
+-                .iter_mut()
+-                .find(|m| m.id == material)
+-                .unwrap()
+-                .graph = Some(graph);
+-        });
+-        result.map_err(|e| e.to_string())?;
+-        Ok(true)
+-    }
+-    pub(super) fn update_node_drag(&mut self, drag: NodeDrag, p: [f32; 2]) {
+-        if self.nodes.material != Some(drag.material) {
+-            return;
+-        }
+-        let zoom = self.nodes.zoom;
+-        let next = [
+-            (drag.position[0] + (p[0] - drag.start[0]) / zoom).clamp(-10000., 10000.),
+-            (drag.position[1] + (p[1] - drag.start[1]) / zoom).clamp(-10000., 10000.),
+-        ];
+-        if let Some(target) = self.node_graph_mut().and_then(|g| position_mut(g, drag.id)) {
+-            *target = next;
+-        }
+-    }
+-    pub(super) fn update_node_pan(&mut self, drag: NodePan, p: [f32; 2]) {
+-        self.nodes.pan = [
+-            (drag.pan[0] + p[0] - drag.start[0]).clamp(-16000., 16000.),
+-            (drag.pan[1] + p[1] - drag.start[1]).clamp(-16000., 16000.),
+-        ];
+-    }
+-    fn node_inspector_scrollbar(&self) -> [f32; 4] {
+-        let r = self.node_editor_rect();
+-        let c = self.node_canvas();
+-        [r[0] + r[2] - 15., c[1], 12., c[3]]
+-    }
+-    pub(super) fn update_node_scroll(&mut self, start: f32, value: f32, pointer: f32) {
+-        let max = self.node_inspector_max_scroll();
+-        let track = self.node_inspector_scrollbar()[3];
+-        let thumb = (track * track / (track + max)).max(28.).min(track);
+-        self.nodes.inspector_scroll =
+-            (value + (pointer - start) * max / (track - thumb).max(1.)).clamp(0., max);
+-    }
+-    pub(super) fn cancel_node_pan(&mut self, drag: &Drag) {
+-        if let Drag::NodePan(pan) = drag {
+-            self.nodes.pan = pan.pan;
+-        } else if let Drag::NodeScroll { value, .. } = drag {
+-            self.nodes.inspector_scroll = *value;
+-        }
+-    }
+-    pub(super) fn node_pointer_up(&mut self, button: MouseButton) {
+-        if button == MouseButton::Left && self.nodes.connection_press {
+-            self.nodes.connection_press = false;
+-            if let Some(Action::Node(NodeAction::Input(id, slot))) = self.ui.hit(self.mouse) {
+-                self.node_action(NodeAction::Input(id, slot));
+-            }
+-        }
+-    }
+-    pub(super) fn node_middle(&mut self, button: MouseButton) -> bool {
+-        if !self.nodes_open()
+-            || self.dialog.is_some()
+-            || self.overwrite.is_some()
+-            || self.input.is_some()
+-            || button != MouseButton::Middle
+-        {
+-            return false;
+-        }
+-        if ui::contains(self.node_canvas(), self.mouse) {
+-            self.node_action(NodeAction::Pan);
+-            self.drag_button = Some(button);
+-            return true;
+-        }
+-        if ui::contains(self.viewport(), self.mouse) {
+-            if self.begin_camera_navigation(false, button) {
+-                return true;
+-            }
+-            self.leave_camera_view();
+-            self.drag = Some(Drag::Orbit {
+-                start: self.mouse,
+-                yaw: self.yaw,
+-                pitch: self.pitch,
+-            });
+-            self.drag_button = Some(button);
+-            return true;
+-        }
+-        true
+-    }
+-    pub(super) fn node_scroll(&mut self, delta: f32) -> bool {
+-        if !self.nodes_open() || self.dialog.is_some() || self.overwrite.is_some() {
+-            return false;
+-        }
+-        if !delta.is_finite() {
+-            return true;
+-        }
+-        if self.drag.is_some() {
+-            return true;
+-        }
+-        if self.nodes.add_menu {
+-            if delta.abs() > 0.01 {
+-                self.nodes.candidate = (self.nodes.candidate as isize - delta.signum() as isize)
+-                    .rem_euclid(MaterialNodeKind::ALL.len() as isize)
+-                    as usize;
+-            }
+-        } else if ui::contains(self.viewport(), self.mouse) {
+-            if !self.camera_scroll(delta) {
+-                self.leave_camera_view();
+-                self.distance = (self.distance * (-delta * 0.1).exp()).clamp(0.1, 1000.);
+-            }
+-        } else if ui::contains(self.node_canvas(), self.mouse) {
+-            let canvas = self.node_canvas();
+-            let old = self.nodes.zoom;
+-            let next = (old * (delta * 0.12).exp()).clamp(0.5, 1.5);
+-            let local = [self.mouse[0] - canvas[0], self.mouse[1] - canvas[1]];
+-            self.nodes.pan = [
+-                local[0] - (local[0] - self.nodes.pan[0]) * next / old,
+-                local[1] - (local[1] - self.nodes.pan[1]) * next / old,
+-            ];
+-            self.nodes.zoom = next;
+-        } else if ui::contains(self.node_editor_rect(), self.mouse) {
+-            self.nodes.inspector_scroll = (self.nodes.inspector_scroll - delta * 32.)
+-                .clamp(0., self.node_inspector_max_scroll());
+-        }
+-        true
+-    }
+-    pub(super) fn node_key(&mut self, key: &Key, ctrl: bool, shift: bool) -> bool {
+-        if !self.nodes_open() || self.dialog.is_some() || self.overwrite.is_some() {
+-            return false;
+-        }
+-        if self.nodes.add_menu {
+-            match key {
+-                Key::Named(NamedKey::ArrowDown) => {
+-                    self.nodes.candidate = (self.nodes.candidate + 1) % MaterialNodeKind::ALL.len()
+-                }
+-                Key::Named(NamedKey::ArrowUp) => {
+-                    self.nodes.candidate = (self.nodes.candidate + MaterialNodeKind::ALL.len() - 1)
+-                        % MaterialNodeKind::ALL.len()
+-                }
+-                Key::Named(NamedKey::Enter) => {
+-                    self.node_action(NodeAction::Add(self.nodes.candidate))
+-                }
+-                Key::Named(NamedKey::Escape) => self.nodes.add_menu = false,
+-                _ => {}
+-            }
+-            return true;
+-        }
+-        match key {
+-            Key::Named(NamedKey::Escape) => {
+-                if self.drag.is_some() {
+-                    self.cancel_drag();
+-                } else if self.nodes.source.take().is_none() {
+-                    self.node_action(NodeAction::Close);
+-                }
+-            }
+-            Key::Named(NamedKey::Delete) => self.node_action(NodeAction::Delete),
+-            Key::Named(NamedKey::Tab) => {
+-                if let Some(g) = self.node_graph() {
+-                    let ids: Vec<_> = std::iter::once(0)
+-                        .chain(g.nodes.iter().map(|n| n.id))
+-                        .collect();
+-                    let current = ids
+-                        .iter()
+-                        .position(|n| *n == self.nodes.selected)
+-                        .unwrap_or(0);
+-                    self.nodes.selected =
+-                        ids[(current + if shift { ids.len() - 1 } else { 1 }) % ids.len()];
+-                }
+-            }
+-            Key::Named(
+-                direction @ (NamedKey::ArrowLeft
+-                | NamedKey::ArrowRight
+-                | NamedKey::ArrowUp
+-                | NamedKey::ArrowDown),
+-            ) => {
+-                let id = self.nodes.selected;
+-                let step = if shift { 50. } else { 10. };
+-                self.edit_graph("Переместить узел", |g| {
+-                    if let Some(p) = position_mut(g, id) {
+-                        match direction {
+-                            NamedKey::ArrowLeft => p[0] -= step,
+-                            NamedKey::ArrowRight => p[0] += step,
+-                            NamedKey::ArrowUp => p[1] -= step,
+-                            _ => p[1] += step,
+-                        }
++                    let label = input_label(&graph,0,slot);
++                    if let Some((v,lo,hi)) = numeric {
++                        u.number_field([x,cy,width,25.],label,v.into(),action,SliderRange::new(lo,hi,0.01));
++                    } else {
++                        u.fitted_label([x,cy+6.,width*0.52,16.],label,11.,palette.muted);
++                        u.field([x+width*0.54,cy,width*0.46,25.],&value,action);
+                     }
+-                });
+-            }
+-            Key::Character(ch) => match ch.to_lowercase().as_str() {
+-                "z" if ctrl => self.action(if shift { Action::Redo } else { Action::Undo }),
+-                "y" if ctrl => self.action(Action::Redo),
+-                "s" if ctrl => self.action(Action::Save),
+-
+-                "d" if ctrl || shift => self.node_action(NodeAction::Duplicate),
+-                "n" => self.node_action(NodeAction::AddMenu),
+-                "o" => self.node_action(NodeAction::Output(self.nodes.selected)),
+-                "f" => self.node_action(NodeAction::ResetView),
+-                "1" | "2" | "3" | "4" => {
+-                    let slot = ch.parse::<usize>().unwrap() - 1;
+-                    let id = self.nodes.selected;
+-                    self.node_action(if shift {
+-                        NodeAction::Disconnect(id, slot)
+-                    } else {
+-                        NodeAction::Input(id, slot)
+-                    });
+-                }
+-                _ => {}
+-            },
+-            _ => {}
+-        }
+-        self.redraw();
+-        true
+-    }
+-    fn node_inspector_max_scroll(&self) -> f32 {
+-        let id = self.nodes.selected;
+-        let node = self
+-            .node_graph()
+-            .and_then(|g| g.nodes.iter().find(|n| n.id == id));
+-        let params = node.map_or(0., |n| match n.kind {
+-            MaterialNodeKind::Color => 150.,
+-            MaterialNodeKind::ColorRamp => 180.,
+-            MaterialNodeKind::Coordinates => 120.,
+-            MaterialNodeKind::Texture => 90.,
+-            _ => 30.,
+-        });
+-        let inputs = node.map_or(8, |n| n.kind.input_count());
+-        (30. + params + 60. + inputs as f32 * 28. + if id == 0 { 0. } else { 36. }
+-            - self.node_canvas()[3])
+-            .max(0.)
+-    }
+-    pub(super) fn draw_node_editor(&mut self, u: &mut Ui) {
+-        self.nodes_prune();
+-        let Some(graph) = self.node_graph().cloned() else {
+-            return;
+-        };
+-        if !self.nodes_open() {
+-            return;
+-        }
+-        let r = self.node_editor_rect();
+-        let canvas = self.node_canvas();
+-        let palette = u.palette();
+-        let zoom = self.nodes.zoom;
+-        // Remove covered text and background interaction; keep the top 3D preview visible.
+-        u.texts
+-            .retain(|t| t.y + t.size * 1.25 < r[1] * u.scale || t.y >= (r[1] + r[3]) * u.scale);
+-        u.hits.clear();
+-        u.panel_surface(r, palette.panel);
+-        u.label(r[0] + 16., r[1] + 15., "Узлы материала", 14., palette.text);
+-        u.button(
+-            [r[0] + 166., r[1] + 9., 112., 30.],
+-            "Добавить ▾",
+-            Action::Node(NodeAction::AddMenu),
+-            self.nodes.add_menu,
+-        );
+-        u.checkbox(
+-            [r[0] + 292., r[1] + 10., 112., 28.],
+-            "Включены",
+-            Action::Node(NodeAction::Toggle),
+-            graph.enabled,
+-        );
+-        u.quiet_button(
+-            [r[0] + 414., r[1] + 9., 112., 30.],
+-            "Центр · F",
+-            Action::Node(NodeAction::ResetView),
+-            false,
+-        );
+-        u.quiet_button(
+-            [r[0] + r[2] - 104., r[1] + 9., 88., 30.],
+-            "Закрыть",
+-            Action::Node(NodeAction::Close),
+-            false,
+-        );
+-        let name=self.editor.project.material(self.nodes.material.unwrap()).map_or("",|m|m.name.as_str());
+-        let space=r[2]-662.;
+-        if space>26. {u.raw_fitted_label([r[0]+538.,r[1]+15.,space,17.],name,12.,palette.text);}
+-        u.rect(canvas, palette.bg);
+-        u.hits.push(Hit {
+-            rect: canvas,
+-            action: Action::Node(NodeAction::Pan),
+-        });
+-        let start = (u.rects.len(), u.texts.len(), u.hits.len());
+-        for node in &graph.nodes {
+-            for (slot, input) in node.inputs.iter().enumerate() {
+-                if let Some(source) = input {
+-                    if let (Some(a), Some(b)) = (
+-                        self.node_socket(&graph, *source, 0, true),
+-                        self.node_socket(&graph, node.id, slot, false),
+-                    ) {
+-                        wire(u, a, b, socket_color(Some(node.kind),slot,false));
+-                    }
+-                }
+-            }
+-        }
+-        for (slot, input) in graph.outputs.iter().enumerate() {
+-            if let Some(source) = input {
+-                if let (Some(a), Some(b)) = (
+-                    self.node_socket(&graph, *source, 0, true),
+-                    self.node_socket(&graph, 0, slot, false),
+-                ) {
+-                    wire(u, a, b, socket_color(None,slot,false));
+-                }
+-            }
+-        }
+-        if let Some(a) = self
+-            .nodes
+-            .source
+-            .and_then(|id| self.node_socket(&graph, id, 0, true))
+-        {
+-            wire(u, a, self.mouse, palette.warn);
+-        }
+-        for id in std::iter::once(0).chain(graph.nodes.iter().map(|n| n.id)) {
+-            let node = graph.nodes.iter().find(|n| n.id == id);
+-            let inputs = node.map_or(8, |n| n.kind.input_count());
+-            let p = self.node_screen(position(&graph, id).unwrap());
+-            let height = (80. + inputs.saturating_sub(1) as f32 * 28.) * zoom;
+-            let card = [p[0], p[1], 168. * zoom, height];
+-            let selected = id == self.nodes.selected;
+-            u.outlined_surface(
+-                card,
+-                palette.panel,
+-                if selected {
+-                    palette.accent
+-                } else {
+-                    palette.border
+-                },
+-            );
+-            u.hits.push(Hit {
+-                rect: card,
+-                action: Action::Node(NodeAction::Select(id)),
+-            });
+-            u.surface(
+-                [p[0] + 1., p[1] + 1., 168. * zoom - 2., 28. * zoom],
+-                if selected {
+-                    palette.selection
+-                } else {
+-                    palette.elevated
+-                },
+-            );
+-            let title = node.map_or("Поверхность PBR".to_string(), |n| {
+-                format!("{} · {}", n.id, u.language.text(n.kind.label()))
+-            });
+-            u.fitted_label(
+-                [p[0] + 9. * zoom, p[1] + 7. * zoom, 148. * zoom, 17. * zoom],
+-                &title,
+-                12. * zoom,
+-                palette.text,
+-            );
+-            u.hits.push(Hit {
+-                rect: [p[0], p[1], 168. * zoom, 28. * zoom],
+-                action: Action::Node(NodeAction::Move(id)),
+-            });
+-            for slot in 0..inputs {
+-                let point = self.node_socket(&graph, id, slot, false).unwrap();
+-                let linked = if id == 0 {
+-                    graph.outputs[slot].is_some()
+-                } else {
+-                    node.unwrap().inputs[slot].is_some()
+-                };
+-                let ink=socket_color(node.map(|n|n.kind),slot,false);
+-                u.rounded_rect([point[0]-5.,point[1]-5.,10.,10.],ink,5.);
+-                if !linked {u.rounded_rect([point[0]-3.,point[1]-3.,6.,6.],palette.panel,3.);}
+-                u.hits.push(Hit {
+-                    rect: [point[0] - 9., point[1] - 11., 24., 22.],
+-                    action: Action::Node(NodeAction::Input(id, slot)),
+-                });
+-                u.fitted_label(
+-                    [
+-                        point[0] + 14. * zoom,
+-                        point[1] - 7. * zoom,
+-                        120. * zoom,
+-                        15. * zoom,
+-                    ],
+-                    input_label(&graph, id, slot),
+-                    11. * zoom,
+-                    palette.text,
+-                );
+-            }
+-            if id != 0 {
+-                let point = self.node_socket(&graph, id, 0, true).unwrap();
+-                let ink=if self.nodes.source==Some(id) {palette.warn} else {socket_color(node.map(|n|n.kind),0,true)};
+-                u.rounded_rect([point[0]-5.,point[1]-5.,10.,10.],ink,5.);
+-                u.hits.push(Hit {
+-                    rect: [point[0] - 14., point[1] - 11., 24., 22.],
+-                    action: Action::Node(NodeAction::Output(id)),
+-                });
+-                if inputs == 0 {
+-                    let n = node.unwrap();
+-                    let value = match n.kind {
+-                        MaterialNodeKind::Color => {
+-                            super::surfaces::color_hex([n.value[0], n.value[1], n.value[2]])
+-                        }
+-                        MaterialNodeKind::Texture => "Карта цвета материала".into(),
+-                        _ => format!("{:.3}", n.value[0]),
+-                    };
+-                    u.fitted_label(
+-                        [
+-                            p[0] + 10. * zoom,
+-                            p[1] + 45. * zoom,
+-                            135. * zoom,
+-                            16. * zoom,
+-                        ],
+-                        &value,
+-                        11. * zoom,
+-                        palette.muted,
+-                    );
+-                }
+-            }
+-        }
+-        clip_scrolled(u, start, canvas, 0.);
+-        // The renderer batches text after surfaces: trim node labels horizontally too.
+-        let mut labels = u.texts.split_off(start.1);
+-        labels.retain_mut(|text| {
+-            if text.x < canvas[0] * u.scale {
+-                return false;
+-            }
+-            let available = (canvas[0] + canvas[2]) * u.scale - text.x;
+-            text.text = ui::fit_button_label(&text.text, available.max(0.), text.size);
+-            available > text.size
+-        });
+-        u.texts.extend(labels);
+-        let inspector_start = (u.rects.len(), u.texts.len(), u.hits.len());
+-        let x = canvas[0] + canvas[2] + 16.;
+-        let width = r[0] + r[2] - x - 22.;
+-        let y = canvas[1];
+-        let id = self.nodes.selected;
+-        u.fitted_label(
+-            [x, y, width, 20.],
+-            &if id == 0 {
+-                "Поверхность PBR".into()
+-            } else {
+-                format!("Узел {id}")
+-            },
+-            13.,
+-            palette.text,
+-        );
+-        let mut cy = y + 30.;
+-        if let Some(node) = graph.nodes.iter().find(|n| n.id == id) {
+-            let fields = match node.kind {
+-                MaterialNodeKind::Color
+-                | MaterialNodeKind::ColorRamp
+-                | MaterialNodeKind::Coordinates => 4,
+-                MaterialNodeKind::Texture | MaterialNodeKind::Invert | MaterialNodeKind::Luminance => 0,
+-                _ => 1,
+-            };
+-            for field in 0..fields {
+-                let label = if node.kind == MaterialNodeKind::Color {
+-                    ["R", "G", "B", "Альфа"][field]
+-                } else {
+-                    match node.kind {
+-                        MaterialNodeKind::Checker | MaterialNodeKind::Noise => "Масштаб",
+-                        MaterialNodeKind::Mix => "Фактор",
+-                        MaterialNodeKind::Multiply | MaterialNodeKind::Add | MaterialNodeKind::Screen => "B без связи",
+-                        MaterialNodeKind::Bump | MaterialNodeKind::NormalMap => "Сила",
+-                        _ => "Значение",
+-                    }
+-                };
+-                u.label(x, cy + 6., label, 11., palette.muted);
+-                u.field(
+-                    [x + 78., cy, width - 78., 26.],
+-                    &format!("{:.3}", node.value[field]),
+-                    Action::Node(NodeAction::Value(field)),
+-                );
+-                cy += 30.;
+-            }
+-            if matches!(
+-                node.kind,
+-                MaterialNodeKind::Color | MaterialNodeKind::ColorRamp
+-            ) {
+-                u.field(
+-                    [x, cy, width, 26.],
+-                    &super::surfaces::color_hex([node.value[0], node.value[1], node.value[2]]),
+-                    Action::Node(NodeAction::Value(4)),
+-                );
+-                cy += 30.;
+-            }
+-            if node.kind == MaterialNodeKind::ColorRamp {
+-                u.field(
+-                    [x, cy, width, 26.],
+-                    &super::surfaces::color_hex([
+-                        node.secondary[0],
+-                        node.secondary[1],
+-                        node.secondary[2],
+-                    ]),
+-                    Action::Node(NodeAction::Value(5)),
+-                );
+-                cy += 30.;
+-            }
+-            if node.kind == MaterialNodeKind::Texture {
+-                let name = node
+-                    .texture
+-                    .and_then(|id| self.editor.project.textures.iter().find(|t| t.id == id))
+-                    .map_or("Карта материала", |t| t.name.as_str());
+-                u.button(
+-                    [x, cy, width, 28.],
+-                    name,
+-                    Action::Node(NodeAction::NextImage),
+-                    false,
+-                );
+-                cy += 30.;
+-                u.button(
+-                    [x, cy, width, 28.],
+-                    "Загрузить изображение…",
+-                    Action::Node(NodeAction::LoadImage),
+-                    false,
+-                );
+-                cy += 30.;
+-                u.checkbox(
+-                    [x, cy, width, 28.],
+-                    "Данные · Linear",
+-                    Action::Node(NodeAction::ImageData),
+-                    node.data_texture,
+-                );
+-                cy += 30.;
+-            }
+-        }
+-        if let Some(pos) = position(&graph, id) {
+-            for (axis, label) in ["X", "Y"].into_iter().enumerate() {
+-                u.label(x, cy + 6., label, 11., palette.muted);
+-                u.field(
+-                    [x + 78., cy, width - 78., 26.],
+-                    &format!("{:.1}", pos[axis]),
+-                    Action::Node(NodeAction::Position(axis)),
+-                );
+-                cy += 30.;
+-            }
+-        }
+-        let inputs = if id == 0 {
+-            graph.outputs.as_slice()
+-        } else {
+-            let n = graph.nodes.iter().find(|n| n.id == id).unwrap();
+-            &n.inputs[..n.kind.input_count()]
+-        };
+-        for (slot, input) in inputs.iter().enumerate() {
+-            if id==0 {
+-                if let Some((_,value))=self.node_material_field(slot) {
+-                    u.fitted_label([x,cy+6.,width*0.52,16.],input_label(&graph,0,slot),11.,palette.muted);
+-                    u.field([x+width*0.54,cy,width*0.46,25.],&value,Action::Node(NodeAction::MaterialDefault(slot)));
+                     cy+=28.;continue;
+                 }
+             }
+diff --git a/crates/app/src/number_defaults.rs b/crates/app/src/number_defaults.rs
+--- a/crates/app/src/number_defaults.rs
++++ b/crates/app/src/number_defaults.rs
+@@ -19,6 +19,7 @@
+         let fluid = FluidSettings::default();
+         let physics = PhysicsSettings::default();
+         Some(match *action {
++            Action::Node(command) => self.node_number_default(command)?,
+             Action::Construction(ui::ConstructionAction::Field(i))=>cable_controls::field_default(i)?,
+             Action::Modifier(ui::ModifierAction::Field(node,id,field)) => self.modifier_number_default(node,id,field)?,
+             Action::Optical(ui::OpticalOwner::Light(_),slot,ui::OpticalEdit::Value) => match slot {2=>2.,3=>1.,_=>0.},
+diff --git a/crates/app/src/property_sections.rs b/crates/app/src/property_sections.rs
+--- a/crates/app/src/property_sections.rs
++++ b/crates/app/src/property_sections.rs
+@@ -174,7 +174,7 @@
+                 ],
+             ),
+             0 if self.selected_curve().is_some() => (1800, vec![
+-                (171., "Объект", 0.), (526., "Кривая", 0.), (850. + self.curve_cards_shift(), "Геометрия кривой", 0.),
++                (171., "Объект", 0.), (526., "Кривая", 0.), (850. + self.curve_cards_shift(), "Геометрия", 0.),
+             ]),
+             0 if self.selected_fx().is_some() => (2400,self.fx_property_groups()),
+             0 if self.selected_helper().is_some() => (2300,vec![(171.,"Объект",0.),(526.,if self.selected_helper().unwrap().force_field.is_some() {"Силовое поле"}else{"Пустышка"},0.)]),
+@@ -309,7 +309,12 @@
+                 u.smooth_segment([cx - 4., cy - 2.], [cx, cy + 2.], 1.8, p.accent);
+                 u.smooth_segment([cx, cy + 2.], [cx + 4., cy - 2.], 1.8, p.accent);
+             }
+-            u.section_label([r[0] + 22., r[1] + 6., r[2] - 26., 18.], section.title, 12.);
++            let mut indent = 22.;
++            if section.title == "Геометрия" && self.surface.tab == 0 && self.selected_curve().is_some() {
++                Icon::CurveGeometry.draw(u,[r[0]+indent,r[1]+4.,17.,17.],p.muted);
++                indent += 21.;
++            }
++            u.section_label([r[0] + indent, r[1] + 6., r[2] - indent - 4., 18.], section.title, 12.);
+             if section.closed {
+                 u.rect([r[0], r[1] + 25., r[2], 1.], p.border);
+             }
+diff --git a/crates/app/src/runtime_polish_tests.rs b/crates/app/src/runtime_polish_tests.rs
+--- a/crates/app/src/runtime_polish_tests.rs
++++ b/crates/app/src/runtime_polish_tests.rs
+@@ -45,23 +45,22 @@
+ }
+ 
+ #[test]
+-fn atelier_scene_validates_evaluates_and_imports_as_one_background_undo_step() {
+-    let scene=asset_library::library_scene(2).unwrap();scene.validate().unwrap();
+-    assert_eq!(scene.nodes.iter().filter(|n|n.is_joint).count(),17);
+-    assert_eq!(scene.nodes.iter().filter(|n|n.curve_binding.is_some()).count(),2);
+-    for time in [0.,3.,6.,9.,12.] { scene.evaluated(None,time).unwrap(); }
++fn catalog_scene_validates_evaluates_and_imports_as_one_background_undo_step() {
++    assert!(asset_library::library_scene(2).is_err());
++    let scene=asset_library::library_scene(1).unwrap();scene.validate().unwrap();
++    for time in [0., scene.duration * 0.5, scene.duration] { scene.evaluated(None,time).unwrap(); }
+     let mut a=app();let before=a.editor.project.clone();let undo=a.editor.undo_len();
+-    a.action(Action::AssetScene(2));assert!(a.job.is_some());assert!(a.scene_write_pending());
++    a.action(Action::AssetScene(1));assert!(a.job.is_some());assert!(a.scene_write_pending());
+     assert_eq!(a.editor.project,before);
+     a.wait_for_background_jobs();a.editor.project.validate().unwrap();
+-    assert!(a.editor.project.nodes.len()>30);assert_eq!(a.editor.undo_len(),undo+1);
++    assert!(a.editor.project.nodes.len()==before.nodes.len()+scene.nodes.len());assert_eq!(a.editor.undo_len(),undo+1);
+     a.action(Action::Undo);assert_eq!(a.editor.project,before);
+ }
+ 
+ #[test]
+ fn cancelled_and_stale_library_jobs_never_replace_current_scene() {
+     let mut a=app();let before=a.editor.project.clone();
+-    a.action(Action::AssetScene(2));a.action(Action::Cancel);a.wait_for_background_jobs();
++    a.action(Action::AssetScene(1));a.action(Action::Cancel);a.wait_for_background_jobs();
+     assert_eq!(a.editor.project,before);assert_eq!(a.editor.undo_len(),0);
+     a.action(Action::AssetScene(0));a.editor.project.title="Newer document edit".into();
+     let edited=a.editor.project.clone();a.wait_for_background_jobs();
+diff --git a/crates/app/src/scene_organization.rs b/crates/app/src/scene_organization.rs
+--- a/crates/app/src/scene_organization.rs
++++ b/crates/app/src/scene_organization.rs
+@@ -768,10 +768,12 @@
+             Source::Modifier {node,mesh,rows} => {
+                 if rows.is_empty() || self.editor.project.node(node).is_none_or(|n|n.mesh!=mesh||rows.iter().any(|m|!n.modifiers.contains(m))) {return;}
+                 let ids:BTreeSet<_>=rows.iter().map(|m|m.id).collect();
++                let disclosures=self.modifier_disclosures(node,&ids);
++                let copy=self.modifiers.control_key();
+                 if let Some((SceneEntry::Collection(folder),_))=self.scene_row_at() {
+                     if !self.folder_modifiers_editable(folder){return;}
+-                    let r=self.editor.transfer_modifiers_to_folder(node,&ids,folder,self.modifiers.control_key());
+-                    if let Some((target,rows))=self.result(r){self.select_modifier_group(target,&rows);self.update_dirty();self.invalidate();}
++                    let r=self.editor.transfer_modifiers_to_folder(node,&ids,folder,copy);
++                    if let Some((target,rows))=self.result(r){self.select_transferred_modifiers(node,target,&disclosures,&rows,copy);self.update_dirty();self.invalidate();}
+                     return;
+                 }
+                 let card = self.modifier_drop_card();
+@@ -793,9 +795,9 @@
+                 let stack=&self.editor.project.node(target).unwrap().modifiers;
+                 let before=anchor.and_then(|id|stack.iter().position(|m|m.id==id))
+                     .and_then(|i|stack.get(i+usize::from(after))).map(|m|m.id);
+-                let result=self.editor.transfer_modifiers(node,&ids,target,before,self.modifiers.control_key());
++                let result=self.editor.transfer_modifiers(node,&ids,target,before,copy);
+                 if let Some(id)=self.result(result) {
+-                    self.select_modifier_group(target,&id);
++                    self.select_transferred_modifiers(node,target,&disclosures,&id,copy);
+                     self.status="Стек изменён · Ctrl+Z — отменить".into();
+                 }
+             }
+diff --git a/crates/app/src/scene_tree.rs b/crates/app/src/scene_tree.rs
+--- a/crates/app/src/scene_tree.rs
++++ b/crates/app/src/scene_tree.rs
+@@ -809,7 +809,7 @@
+                     u.disclosure_button([x,y+2.,22.,21.],Some(action.clone()),
+                         !self.scene_query.trim().is_empty() || !self.scene_tools.closed_branches.contains(&(*owner,*kind)));
+                     let icon=match kind {ui::SceneBranch::SplineModifiers=>Icon::CurveModifiers,ui::SceneBranch::Modifiers=>Icon::Subdivide,ui::SceneBranch::Materials=>Icon::Material,
+-                        ui::SceneBranch::Effects=>Icon::Fx,ui::SceneBranch::Simulation=>Icon::Physics,ui::SceneBranch::Morphs=>Icon::Morph,ui::SceneBranch::CurveGeometry=>Icon::Curve};
++                        ui::SceneBranch::Effects=>Icon::Fx,ui::SceneBranch::Simulation=>Icon::Physics,ui::SceneBranch::Morphs=>Icon::Morph,ui::SceneBranch::CurveGeometry=>Icon::CurveGeometry};
+                     icon.draw(u,[x+24.,y+5.,16.,16.],p.muted);
+                     u.fitted_label([x+46.,y+5.,(lw-x-54.).max(1.),17.],kind.label(),11.,p.text);
+                 }
+diff --git a/crates/app/src/slow_journal.rs b/crates/app/src/slow_journal.rs
+--- a/crates/app/src/slow_journal.rs
++++ b/crates/app/src/slow_journal.rs
+@@ -199,7 +199,7 @@
+ pub(super) fn drag_name(drag: &Drag) -> &'static str {
+     match drag {
+         Drag::Timeline => "Перемотка", Drag::Keys(_) | Drag::KeyBox(_) => "Ключевые кадры",
+-        Drag::Graph(_) => "Кривые анимации", Drag::Mesh(_) => "Редактирование меша",
++        Drag::MotionKey(_) => "Изменить траекторию", Drag::Graph(_) => "Кривые анимации", Drag::Mesh(_) => "Редактирование меша",
+         Drag::Scene(_) => "Дерево сцены", Drag::Weights(_) => "Веса",
+         Drag::Orbit { .. } | Drag::Pan { .. } | Drag::CameraNavigate(_) => "Навигация",
+         _ => "Перетаскивание",
+diff --git a/crates/app/src/trajectory.rs b/crates/app/src/trajectory.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/app/src/trajectory.rs
+@@ -0,0 +1,93 @@
++//! Drag a translation key in the viewport at fixed camera depth and fixed key time.
++use super::*;
++use crate::animation_overlay::PathHandle;
++use glam::Vec4;
++use poseforge_core::{KeyRef, Property};
++
++#[derive(Clone)]
++pub(super) struct MotionKeyDrag {
++    clip: usize,
++    channel: usize,
++    reference: KeyRef,
++    handle: PathHandle,
++    local_start: Vec3,
++    pointer: [f32;2],
++    plane_start: Vec3,
++    viewport: [f32;4],
++    unproject: Mat4,
++    depth: f32,
++    editing: bool,
++}
++
++fn plane_at(inverse: Mat4, viewport: [f32;4], pixel: [f32;2], depth: f32) -> Option<Vec3> {
++    let point = inverse * Vec4::new(2.*(pixel[0]-viewport[0])/viewport[2]-1.,
++        1.-2.*(pixel[1]-viewport[1])/viewport[3],depth,1.);
++    let world = point.truncate()/point.w;
++    world.is_finite().then_some(world)
++}
++
++impl App {
++    pub(super) fn motion_key_pointer_down(&mut self) -> bool {
++        if self.editor.mode != EditorMode::Animation || !self.animation_overlay.path || self.has_modal()
++            || self.editor.playing || self.editor.has_staged() || self.editor.has_active_edit()
++            || self.job.is_some() || self.authoring.editing.is_some() { return false; }
++        let Some(node) = self.editor.selected.filter(|&id| self.node_selectable(id)) else { return false; };
++        let Some(clip) = self.editor.active_clip else { return false; };
++        let viewport = self.viewport();
++        let matrix = self.view().view_projection();
++        let Some(handle) = self.animation_overlay.pick_key(clip,node,matrix,viewport,self.mouse,self.editor.time) else { return false; };
++        let Some((channel,key)) = self.editor.project.clips.get(clip).and_then(|c| {
++            let channel = c.channels.iter().position(|ch| ch.node == node && ch.property == Property::Translation)?;
++            Some((channel,c.channels[channel].keys.get(handle.index)?))
++        }) else { return false; };
++        if key.time != handle.time || key.value.len() != 3 { return false; }
++        let reference = KeyRef { node, property:Property::Translation, time:key.time };
++        let local_start = Vec3::from_slice(&key.value);
++        let projected = matrix * handle.world.extend(1.);
++        let depth = projected.z/projected.w;
++        let unproject = matrix.inverse();
++        let Some(plane_start) = plane_at(unproject,viewport,self.mouse,depth) else { return false; };
++        self.set_time(handle.time);
++        self.timeline.selection = vec![reference];
++        self.drag = Some(Drag::MotionKey(MotionKeyDrag { clip,channel,reference,handle,local_start,
++            pointer:self.mouse,plane_start,viewport,unproject,depth,editing:false }));
++        self.drag_button = Some(MouseButton::Left);
++        self.redraw();
++        true
++    }
++
++    pub(super) fn update_motion_key(&mut self, mut d: MotionKeyDrag, pixel: [f32;2]) {
++        let Some(world) = plane_at(d.unproject,d.viewport,pixel,d.depth) else {
++            self.drag = Some(Drag::MotionKey(d)); return;
++        };
++        if !d.editing {
++            if (pixel[0]-d.pointer[0]).hypot(pixel[1]-d.pointer[1]) < 2. {
++                self.drag = Some(Drag::MotionKey(d)); return;
++            }
++            if let Err(e) = self.editor.validate_key_selection(&[d.reference]) {
++                self.status=e.to_string(); self.drag_button=None; self.release_drag_pointer(); return;
++            }
++            self.editor.begin_edit("Изменить траекторию");
++            d.editing = true;
++        }
++        let key = self.editor.project.clips.get_mut(d.clip).and_then(|c| c.channels.get_mut(d.channel))
++            .filter(|c| c.node == d.reference.node && c.property == Property::Translation)
++            .and_then(|c| c.keys.get_mut(d.handle.index)).filter(|k| k.time == d.reference.time && k.value.len() == 3);
++        let Some(key) = key else {
++            self.editor.cancel_edit(); self.drag_button=None; self.release_drag_pointer(); self.redraw(); return;
++        };
++        let delta = if pixel == d.pointer { Vec3::ZERO } else { world-d.plane_start };
++        let local = d.local_start + d.handle.inverse_frame.transform_vector3(delta)/d.handle.influence;
++        if local.is_finite() { key.value.copy_from_slice(&local.to_array()); }
++        self.drag = Some(Drag::MotionKey(d));
++        self.redraw();
++    }
++
++    pub(super) fn finish_motion_key(&mut self, drag: MotionKeyDrag) {
++        if drag.editing {
++            let result = self.editor.commit_edit();
++            self.result(result);
++            self.update_dirty();
++        }
++    }
++}
+diff --git a/crates/app/src/ui.rs b/crates/app/src/ui.rs
+--- a/crates/app/src/ui.rs
++++ b/crates/app/src/ui.rs
+@@ -614,7 +614,7 @@
+     PointPage(i8),
+     Split, Extend, Reverse, StraightHandles,
+     ModifierTarget(bool), AddModifier(u64,poseforge_core::CurveModifierKind),
+-    ModifierRow(u64,u64), ModifierGrip(u64,u64), ModifierToggle(u64,u64), ModifierApply(u64,u64),
++    ModifierRow(u64,u64), ModifierExpand(u64,u64), ModifierGrip(u64,u64), ModifierToggle(u64,u64), ModifierApply(u64,u64),
+     ModifierCopy(u64,u64), ModifierReset(u64,u64), ModifierRemove(u64,u64), ModifierField(u64,u64,u8),
+     Create(u8), Draw, EditPoints, Point(i8), Field(u8), AddGeometry, RemoveGeometry,
+     Profile(u8), Caps, Closed, Interpolation(u8), AddPoint, DeletePoint, Convert,
+@@ -663,7 +663,7 @@
+ impl SceneBranch {
+     pub fn label(self)->&'static str {match self {
+         Self::SplineModifiers | Self::Modifiers => "Модификаторы", Self::Materials=>"Материалы",
+-        Self::Effects=>"Эффекты камеры", Self::Simulation=>"Симуляции", Self::Morphs=>"Морфы", Self::CurveGeometry=>"Геометрия кривой",
++        Self::Effects=>"Эффекты камеры", Self::Simulation=>"Симуляции", Self::Morphs=>"Морфы", Self::CurveGeometry=>"Геометрия",
+     }}
+ }
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+diff --git a/crates/app/src/workspace.rs b/crates/app/src/workspace.rs
+--- a/crates/app/src/workspace.rs
++++ b/crates/app/src/workspace.rs
+@@ -435,7 +435,7 @@
+         let meshes:BTreeSet<_>=if materials.is_empty(){BTreeSet::new()}else{
+             project.meshes.iter().filter(|m|m.assigned_materials().iter().any(|id|materials.contains(id))).map(|m|m.id).collect()
+         };
+-        let geometry_query=["Геометрия кривой","Curve geometry",language.text("Геометрия кривой").as_ref(),"Меш","Mesh",language.text("Меш").as_ref()].iter().any(|s|s.to_lowercase().contains(&query));
++        let geometry_query=["Геометрия","Geometry",language.text("Геометрия").as_ref(),"Геометрия кривой","Curve geometry",language.text("Геометрия кривой").as_ref(),"Меш","Mesh",language.text("Меш").as_ref()].iter().any(|s|s.to_lowercase().contains(&query));
+         let morph_branch=["Морфы","Morphs",language.text("Морфы").as_ref()].iter().any(|s|s.to_lowercase().contains(&query));
+         let morph_meshes:BTreeSet<_>=project.meshes.iter().filter(|m|m.morph_targets.iter().any(|t|t.name.to_lowercase().contains(&query))).map(|m|m.id).collect();
+         for n in &project.nodes {
+diff --git a/crates/app/src/workspace42_tests.rs b/crates/app/src/workspace42_tests.rs
+--- a/crates/app/src/workspace42_tests.rs
++++ b/crates/app/src/workspace42_tests.rs
+@@ -257,3 +257,35 @@
+     assert_eq!(a.selected_curve().unwrap().1.modifiers[0].phase_deg,0.);
+     assert!(a.apply_field_value(field,"181").is_err());
+ }
++
++#[test]
++fn collapsed_curve_rows_stay_closed_and_the_empty_stack_only_offers_add() {
++    let mut a = app();
++    a.curve_action(C::Create(2));
++    a.primitive_panel=None;
++    let owner=a.editor.selected.unwrap();
++    a.set_properties_tab(8);
++    let add=Action::DropdownOpen(ui::DropdownKind::CurveModifierAdd(owner));
++    assert!(a.build_ui().action_point(&add).is_some());
++    assert!(a.build_ui().action_point(&Action::ModifierSearch).is_none());
++    a.curve_action(C::AddModifier(owner,poseforge_core::CurveModifierKind::Wave));
++    let row=a.selected_curve().unwrap().1.modifiers[0].id;
++    a.curve_action(C::ModifierExpand(owner,row));
++    a.action(Action::SceneCurveModifier(owner,row));
++    a.curve_action(C::ModifierRow(owner,row));
++    a.curve_action(C::ModifierReset(owner,row));
++    a.apply_field_value(Action::Curve(C::ModifierField(owner,row,0)),"0.33").unwrap();
++    a.curve_action(C::ModifierCopy(owner,row));
++    let copy=a.selected_curve().unwrap().1.modifiers[1].id;
++    assert!(!a.curves.expanded_modifiers.contains(&(owner,row)));
++    assert!(!a.curves.expanded_modifiers.contains(&(owner,copy)));
++    a.apply_field_value(Action::ModifierSearch,"zzz").unwrap();
++    assert!(a.build_ui().action_point(&Action::ModifierSearch).is_some());
++    a.action(Action::SceneCurveModifierRemove(owner,row));
++    a.action(Action::SceneCurveModifierRemove(owner,copy));
++    let u=a.build_ui();
++    assert!(u.action_point(&add).is_some());
++    assert!(u.action_point(&Action::ModifierSearch).is_none());
++    assert_eq!(a.curve_stack_size(owner,a.selected_curve().unwrap().1),(0.,0.));
++    assert_eq!(ui::SceneBranch::CurveGeometry.label(),"Геометрия");
++}
+diff --git a/crates/core/src/curves.rs b/crates/core/src/curves.rs
+--- a/crates/core/src/curves.rs
++++ b/crates/core/src/curves.rs
+@@ -256,7 +256,7 @@
+         let centers = evaluated.raw_samples()?;
+         let Some(g) = evaluated.geometry else {
+             let count = centers.len() - usize::from(evaluated.closed);
+-            let mut mesh = Mesh { id, name: "Геометрия кривой".into(), material,
++            let mut mesh = Mesh { id, name: "Геометрия".into(), material,
+                 vertices: centers.iter().take(count).map(|p| Vertex { position: p.to_array(), ..Default::default() }).collect::<Vec<_>>().into(),
+                 indices: Default::default(), morph_targets: Vec::new(),
+                 topology: Some(MeshTopology {
+@@ -332,7 +332,7 @@
+                 faces.push(face);
+             }
+         }
+-        let mut mesh = Mesh { id, name: "Геометрия кривой".into(), material, vertices: vertices.into(),
++        let mut mesh = Mesh { id, name: "Геометрия".into(), material, vertices: vertices.into(),
+             indices: Default::default(), morph_targets: Vec::new(), topology: Some(MeshTopology { loose_edges: Vec::new(),
+                 faces: faces.into(), face_materials: Default::default(), uv_seams: Vec::new(), primitive: None, smooth_normals: true }) };
+         mesh.rebuild_polygon_indices()?; mesh.validate_topology()?; Ok(mesh)
+diff --git a/scripts/build-release.ps1 b/scripts/build-release.ps1
+--- a/scripts/build-release.ps1
++++ b/scripts/build-release.ps1
+@@ -76,11 +76,11 @@
+     }
+     if ($Verify) {
+         Invoke-EditorCheck -Name "shaders" -Arguments @("--check-shaders")
+-        Invoke-EditorCheck -Name "example" -Arguments @("--validate", "examples/orbit-atelier.3dart")
++        Invoke-EditorCheck -Name "example" -Arguments @("--validate", "examples/area-studio.3dart")
+         Invoke-EditorCheck -Name "self-check" -Arguments @("--self-check", "$RelativeStage/self-check")
+     }
+     if ($GpuCheck) {
+-        Invoke-EditorCheck -Name "hardware-render" -Arguments @("--render", "examples/orbit-atelier.3dart", "$RelativeChecks/gpu.png", "128", "96", "0", "--require-hardware")
++        Invoke-EditorCheck -Name "hardware-render" -Arguments @("--render", "examples/area-studio.3dart", "$RelativeChecks/gpu.png", "128", "96", "0", "--require-hardware")
+         $Frame = [IO.File]::ReadAllBytes((Join-Path $CheckFolder "gpu.png"))
+         if ($Frame.Length -lt 33 -or [BitConverter]::ToString($Frame,0,8) -ne "89-50-4E-47-0D-0A-1A-0A" -or [BitConverter]::ToString($Frame,16,8) -ne "00-00-00-80-00-00-00-60") {
+             throw "Hardware render did not produce the expected 128 x 96 PNG."

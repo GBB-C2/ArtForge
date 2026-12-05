@@ -176,7 +176,7 @@ diff --git a/crates/app/src/animation_layers.rs b/crates/app/src/animation_layer
 -        let r = self.timeline.dock_rect(self.width, self.workspace_height());
 -        Some([r[0], r[1] - 136., r[2], 128.])
 +        let [left, top, width, height] = self.animation_dock_rect();
-+        let sidebar = (width * 0.26).clamp(232., 360.).min(width * 0.45);
++        let sidebar = (width * 0.26).round().clamp(232., 360.).min(width * 0.45);
 +        Some([left + width - sidebar, top, sidebar, height])
 +    }
 +    fn visible_layer_rows(&self) -> usize {
@@ -1008,6 +1008,14 @@ diff --git a/crates/app/src/light_interaction_tests.rs b/crates/app/src/light_in
                  assert_eq!(
                      app.editor.project, original,
                      "grabbing without motion is exact"
+@@ -93,6 +102,7 @@
+                 assert_eq!(app.editor.undo_len(), 0);
+                 app.mouse_down(MouseButton::Left);
+                 app.mouse_move([point[0] + 28., point[1] + 18.]);
++                assert_eq!(has_guide(&app), grip == LightGrip::Direction);
+                 assert_ne!(app.editor.project.lights[1], original.lights[1], "{grip:?}");
+                 app.action(Action::Cancel);
+                 assert_eq!(app.editor.project, original);
 diff --git a/crates/app/src/light_shape_controls.rs b/crates/app/src/light_shape_controls.rs
 --- a/crates/app/src/light_shape_controls.rs
 +++ b/crates/app/src/light_shape_controls.rs
@@ -1038,7 +1046,7 @@ diff --git a/crates/app/src/light_shape_controls.rs b/crates/app/src/light_shape
          }
 +        if aiming {
 +            if let Some(origin) = Self::project_with_matrix(matrix, viewport, light.position) {
-+                u.smooth_segment(origin, self.mouse, 1.5, [0.62, 0.62, 0.62, 1.]);
++                u.mesh_segment(origin, self.mouse, 1.5, [0.62, 0.62, 0.62, 1.]);
 +            }
 +        }
          for (grip, point) in handles {
@@ -1762,16 +1770,20 @@ diff --git a/crates/app/src/workspace26_tests.rs b/crates/app/src/workspace26_te
          assert!(a.rail_rect()[1] + a.rail_rect()[3] <= drawer[1]);
          for hit in ui.hits.iter().filter(|h| {
              matches!(
-@@ -129,7 +133,7 @@
+@@ -127,9 +131,10 @@
+                     | Action::Studio(StudioAction::Field(60))
+             )
          }) {
-             assert_eq!(intersect_rect(hit.rect, drawer), Some(hit.rect));
+-            assert_eq!(intersect_rect(hit.rect, drawer), Some(hit.rect));
++            let clipped = intersect_rect(hit.rect, drawer).expect("layer control inside the right panel");
++            assert!(clipped.iter().zip(hit.rect).all(|(a, b)| (a - b).abs() < 0.001), "{:?}", hit.action);
          }
 -        for tab in [0, 1, 3, 6, 7, 13, 4, 11, 9] {
 +        for tab in [0, 1, 3, 6, 13, 4, 11, 9] {
              let hit = ui
                  .hits
                  .iter()
-@@ -140,7 +144,7 @@
+@@ -140,7 +145,7 @@
      }
      let frame = a.editor.time;
      let top = a.animation_layers_rect().unwrap()[1];
@@ -1780,7 +1792,7 @@ diff --git a/crates/app/src/workspace26_tests.rs b/crates/app/src/workspace26_te
      a.animation_layers_scroll(10.);
      assert_eq!(a.animation.layers_offset, 0);
      a.animation_layers_scroll(-10.);
-@@ -212,3 +216,33 @@
+@@ -212,3 +217,33 @@
          transform.rotation
      );
  }

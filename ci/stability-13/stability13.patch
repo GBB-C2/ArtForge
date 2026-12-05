@@ -41,7 +41,7 @@ diff --git a/crates/app/src/animation_controls.rs b/crates/app/src/animation_con
 diff --git a/crates/app/src/animation_interaction_tests.rs b/crates/app/src/animation_interaction_tests.rs
 --- a/crates/app/src/animation_interaction_tests.rs
 +++ b/crates/app/src/animation_interaction_tests.rs
-@@ -757,3 +757,70 @@
+@@ -757,3 +757,81 @@
      a.ui=a.build_ui(); a.mouse=screen(&a);
      assert!(!a.motion_key_pointer_down());
  }
@@ -111,6 +111,17 @@ diff --git a/crates/app/src/animation_interaction_tests.rs b/crates/app/src/anim
 +        a.set_time(time);
 +    }
 +    a.action(Action::Undo); assert_eq!(a.editor.project,original);
++    // Flat slopes imported from STEP or authored in the graph still have two pickable grips.
++    a.editor.project.clips[0].channels[2].interpolation = Interpolation::Step;
++    a.set_time(time);
++    a.action(Action::Animation(Control::EnableMotionBezier));
++    let flat = pixels(&mut a);
++    assert_eq!(flat.len(),2);
++    assert!((flat[0].1[0]-flat[1].1[0]).hypot(flat[0].1[1]-flat[1].1[1]) >= 15.);
++    for (side, point) in flat {
++        let picked = a.animation_overlay.pick_motion(0,2,a.view().view_projection(),a.viewport(),point,time).unwrap();
++        assert!(picked.grip==side);
++    }
 +}
 diff --git a/crates/app/src/animation_overlay.rs b/crates/app/src/animation_overlay.rs
 --- a/crates/app/src/animation_overlay.rs
@@ -208,11 +219,20 @@ diff --git a/crates/app/src/animation_overlay.rs b/crates/app/src/animation_over
      }
  
      #[allow(clippy::too_many_arguments)]
-@@ -240,6 +319,15 @@
+@@ -197,6 +276,7 @@
+         }
+         let start = ui.rects.len();
+         let (past, future) = colors(ui.theme);
++        let mut showing_tangents = false;
+         if self.path {
+             if let (Some(path), Some(source)) = (&cache.path, &cache.source) {
+                 for (index, pair) in path.points.windows(2).enumerate() {
+@@ -240,6 +320,16 @@
                      );
                  }
                  let p = ui.palette();
 +                if let Some((anchor, arms)) = tangent_grips(&cache, matrix, viewport, time) {
++                    showing_tangents = !arms.is_empty();
 +                    for (pick, point) in arms {
 +                        let tint = if pick.grip == MotionGrip::Incoming { past } else { future };
 +                        ui.mesh_segment(anchor.to_array(), point.to_array(), 1.4, tint);
@@ -224,6 +244,17 @@ diff --git a/crates/app/src/animation_overlay.rs b/crates/app/src/animation_over
                  for handle in path.handles.iter().chain(cache.focused_key.iter()) {
                      let clip = matrix * handle.world.extend(1.);
                      if clip.z < 0. || clip.z > clip.w { continue; }
+@@ -277,7 +367,9 @@
+         };
+         let editable = self.path && cache.path.as_ref().is_some_and(|p| !p.handles.is_empty());
+         drop(cache);
+-        if editable {
++        if showing_tangents {
++            legend(ui, viewport, "Ромб перемещает ключ, круглая ручка меняет изгиб");
++        } else if editable {
+             legend(ui, viewport, "Перетащите ромб, чтобы изменить траекторию");
+         } else {
+             legend(ui, viewport, &format!("{label} · до / после"));
 diff --git a/crates/app/src/animation_timeline.rs b/crates/app/src/animation_timeline.rs
 --- a/crates/app/src/animation_timeline.rs
 +++ b/crates/app/src/animation_timeline.rs
@@ -267,15 +298,25 @@ diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
  #[path = "optical_controls.rs"]
  mod optical_controls;
  #[path = "surface_edit_preview.rs"]
-@@ -3395,6 +3397,7 @@
+@@ -3395,6 +3397,8 @@
              Action::MeshOpacity => self.input(a,ui::number_caption((self.preferences.mesh_opacity*100.) as f64)),
              Action::ToolPanelTransparency => self.input(a, ui::number_caption((self.preferences.tool_panel_transparency * 100.) as f64)),
              Action::CameraEffectSearch => self.input(a,self.camera_effects.query.clone()),
 +            Action::NewModifierFolder(..) => {},
++            Action::ApplyStackSelection(owner,curve) => self.apply_stack_selection(owner,curve),
              Action::ModifierSearch => { let query=self.modifier_query().to_owned(); self.input(a,query); }
              Action::CurvePointSearch(id) if self.selected_curve().is_some_and(|(owner,_)| owner==id) => {
                  let query=self.point_query(id).to_owned();
-@@ -5033,12 +5036,12 @@
+@@ -4841,7 +4845,7 @@
+                     || t.y + t.size * 1.5 <= y
+             });
+         }
+-        self.draw_scene_tree(&mut u);
++        let hovered_binding = self.draw_scene_tree(&mut u);
+         self.draw_tool_rail(&mut u);
+         self.draw_view_widget(&mut u);
+         if self.preferences.right_panel {
+@@ -5033,12 +5037,10 @@
                          .map(|n| n.name.as_str())
                          .unwrap_or("не настроен")
                  ),
@@ -286,9 +327,7 @@ diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
 -                    .map(|n| n.name.clone())
 -                    .unwrap_or_default(),
 +                Some(Action::Select(id)) => self.editor.project.node(id).map(|node| {
-+                    let bound_joint = node.is_joint && self.editor.project.nodes.iter().filter(|n|n.mesh.is_some())
-+                        .filter_map(|n|n.skin.as_ref()).any(|s| s.joints.contains(&id));
-+                    scene_tree::skin_badge(node,bound_joint).map_or_else(||node.name.clone(),
++                    hovered_binding.filter(|(owner,_)| *owner == id).map_or_else(|| node.name.clone(),
 +                        |(_,hint)| format!("{} · {}",node.name,self.preferences.language.text(hint)))
 +                }).unwrap_or_default(),
                  Some(Action::SceneSelectLight(_, light)) => {
@@ -349,7 +388,7 @@ diff --git a/crates/app/src/curve_controls.rs b/crates/app/src/curve_controls.rs
 diff --git a/crates/app/src/curve_tools.rs b/crates/app/src/curve_tools.rs
 --- a/crates/app/src/curve_tools.rs
 +++ b/crates/app/src/curve_tools.rs
-@@ -24,7 +24,8 @@
+@@ -24,19 +24,21 @@
      pub(super) fn curve_stack_size(&self, owner: u64, curve: &CurveData) -> (f32,f32) {
          if curve.modifiers.is_empty() { return (0., 0.); }
          let q = self.modifier_query().trim().to_lowercase();
@@ -359,7 +398,13 @@ diff --git a/crates/app/src/curve_tools.rs b/crates/app/src/curve_tools.rs
              .map(|m| self.curve_modifier_height(owner,m)).sum();
          let page = full.clamp(36.,198.);
          (page,(full-page).max(0.))
-@@ -37,6 +38,7 @@
+     }
+ 
+-    fn curve_modifier_matches(&self, row: &CurveModifier, q: &str) -> bool {
++    pub(super) fn curve_modifier_matches(&self, row: &CurveModifier, q: &str) -> bool {
+         q.is_empty() || self.preferences.language.text(row.kind.label()).to_lowercase().contains(q)
+     }
+ 
      pub(super) fn reveal_curve_modifier(&mut self, owner: u64, id: u64) {
          let Some(curve) = self.editor.project.node(owner).and_then(|n| n.curve.as_ref()) else {return;};
          let Some(row) = curve.modifiers.iter().find(|m| m.id==id) else {return;};
@@ -589,9 +634,10 @@ diff --git a/crates/app/src/light_shape_controls.rs b/crates/app/src/light_shape
 diff --git a/crates/app/src/locale/english.rs b/crates/app/src/locale/english.rs
 --- a/crates/app/src/locale/english.rs
 +++ b/crates/app/src/locale/english.rs
-@@ -1,5 +1,18 @@
+@@ -1,5 +1,19 @@
  //! English workspace text. Numbered slots preserve dynamic values and their order.
  pub(super) static LABELS: &[(&str, &str)] = &[
++    ("Ромб перемещает ключ, круглая ручка меняет изгиб", "Drag the diamond to move the key or a round handle to bend the path"),
 +    ("Есть скелетная привязка", "Bound to skeleton"),
 +    ("Нет скелетной привязки", "No skeleton binding"),
 +    ("Все модификаторы", "All modifiers"),
@@ -608,13 +654,23 @@ diff --git a/crates/app/src/locale/english.rs b/crates/app/src/locale/english.rs
      ("Вписать кривую", "Fit curve"),
      ("В буфере обмена нет ключей для выбранного канала.", "The clipboard has no keys for the selected channel."),
      ("Для аппаратной проверки нужен дискретный или встроенный графический процессор.", "The hardware check requires a discrete or integrated GPU."),
+@@ -1370,7 +1384,7 @@
+     ("Копия материала в библиотеке", "Copy of material in the library"),
+     ("Копия света создана выключенной: уже включены восемь источников.", "The duplicate light is off because eight lights are already enabled."),
+     ("Копия текущего состояния", "Copy current state"),
+-    ("Копия эффекта камеры", "Duplicate camera effect"),
++    ("Копия эффекта камеры", "Camera effect copy"),
+     ("Коралловый", "Coral"),
+     ("Корень выбран. Нажмите «Распознать» или назначьте кости вручную.", "Root selected. Press \"Recognize\" or assign the bones manually."),
+     ("Корень персонажа", "Character root"),
 diff --git a/crates/app/src/locale/translations.rs b/crates/app/src/locale/translations.rs
 --- a/crates/app/src/locale/translations.rs
 +++ b/crates/app/src/locale/translations.rs
-@@ -1,6 +1,19 @@
+@@ -1,6 +1,20 @@
  //! Offline UI catalog keyed by the shared English message. Columns are de, ko, ja and zh-Hans.
  #[rustfmt::skip]
  pub(super) static TEXT: &[(&str, [&str; 4])] = &[
++    ("Drag the diamond to move the key or a round handle to bend the path", ["Raute zum Verschieben des Schlüssels ziehen, runden Griff zum Biegen der Bahn", "마름모를 끌어 키를 옮기고 둥근 핸들을 끌어 경로를 구부리세요", "ひし形をドラッグしてキーを移動、丸いハンドルで曲がり方を調整", "拖动菱形移动关键帧，拖动圆形控制柄调整路径弯曲程度"]),
 +    ("Bound to skeleton", ["An Skelett gebunden", "스켈레톤에 바인딩됨", "スケルトンにバインド済み", "已绑定骨骼"]),
 +    ("No skeleton binding", ["Keine Skelettbindung", "스켈레톤 바인딩 없음", "スケルトンのバインドなし", "未绑定骨骼"]),
 +    ("All modifiers", ["Alle Modifikatoren", "모든 모디파이어", "すべてのモディファイアー", "所有修改器"]),
@@ -631,6 +687,15 @@ diff --git a/crates/app/src/locale/translations.rs b/crates/app/src/locale/trans
      ("Drag a diamond to edit the motion path", ["Eine Raute ziehen, um die Bewegungsbahn zu ändern", "마름모를 드래그하여 이동 경로 편집", "ひし形をドラッグしてモーションパスを編集", "拖动菱形以编辑运动路径"]),
      ("Edit motion path", ["Bewegungsbahn bearbeiten", "이동 경로 편집", "モーションパスを編集", "编辑运动路径"]),
      ("Duplicate camera effect", ["Kameraeffekt duplizieren", "카메라 효과 복제", "カメラエフェクトを複製", "复制相机效果"]),
+@@ -1245,7 +1259,7 @@
+     ("Duplicate IDs: {0}", ["Doppelte IDs: {0}", "중복 ID: {0}", "重複ID: {0}", "复制身份证:{0}"]),
+     ("Duplicate bone name: {0}", ["Doppelte Knochenbezeichnung: {0}", "중복 뼈 이름: {0}", "重複骨名: {0}", "复制骨名:{0}"]),
+     ("Duplicate branch", ["Zweigniederlassung", "중복 지점", "重複ブランチ", "复制分支"]),
+-    ("Duplicate camera effect", ["Doppelter Kameraeffekt", "Duplicate 사진기 효력", "重複カメラ効果", "复制相机效果"]),
++    ("Camera effect copy", ["Kopie des Kameraeffekts", "카메라 효과 사본", "カメラエフェクトのコピー", "相机效果副本"]),
+     ("Duplicate clip", ["Clip duplizieren", "클립 복제", "クリップを複製", "创建剪辑副本"]),
+     ("Duplicate light", ["Licht duplizieren", "라이트를 복제", "ライトを複製", "复制光线"]),
+     ("Duplicate points and faces", ["Doppelte Punkte und Gesichter", "중복점과 얼굴", "ポイントと顔の重複", "重复的点和面"]),
 diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_controls.rs
 --- a/crates/app/src/modifier_controls.rs
 +++ b/crates/app/src/modifier_controls.rs
@@ -686,6 +751,15 @@ diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_contr
                  if let Some(id) = self.result(result) {
                      self.procedural.expanded.insert((node,id));
                      self.select_modifier(node, id);
+@@ -735,7 +748,7 @@
+         self.status="Модификаторы применены · Ctrl+Z — отменить".into();
+         self.invalidate_geometry();self.update_dirty();
+     }
+-    fn bake_modifier_selection(&mut self,owner:u64,ids:BTreeSet<u64>) {
++    pub(super) fn bake_modifier_selection(&mut self,owner:u64,ids:BTreeSet<u64>) {
+         let node=self.editor.project.node(owner).unwrap();
+         let small=self.editor.project.nodes.len()<128 && node.mesh.and_then(|id|self.editor.project.mesh(id)).is_some_and(|m|m.vertices.len()<=512)
+             && node.modifiers.iter().filter(|m|ids.contains(&m.id)).all(|m|matches!(m.settings,S::Mirror{..}|S::Array{count:1..=4,..}));
 @@ -913,7 +926,8 @@
      fn filtered_modifier_height(&self) -> f32 {
          let owner = self.modifier_context_owner().unwrap_or(0);
@@ -743,7 +817,7 @@ diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_contr
 diff --git a/crates/app/src/modifier_controls_tests.rs b/crates/app/src/modifier_controls_tests.rs
 --- a/crates/app/src/modifier_controls_tests.rs
 +++ b/crates/app/src/modifier_controls_tests.rs
-@@ -931,3 +931,62 @@
+@@ -931,3 +931,70 @@
      assert!(!a.scene_tools.material_expanded.contains(&1));
      assert!(a.scene_tools.closed_branches.contains(&(1,ui::SceneBranch::Modifiers)));
  }
@@ -780,6 +854,14 @@ diff --git a/crates/app/src/modifier_controls_tests.rs b/crates/app/src/modifier
 +    assert_eq!(a.editor.project.node(1).unwrap().modifiers.iter().map(|m|(m.id,m.folder)).collect::<Vec<_>>(),
 +        vec![(first,None),(second,Some(id)),(third,None)]);
 +    a.action(Action::Undo); assert_eq!(a.editor.project,saved);
++    a.switch_stack_folder(1,false,None);
++    a.select_modifier_group(1,&[first,second,third]);
++    a.apply_field_value(Action::ModifierSearch,"Зеркало").unwrap();
++    let apply = Action::ApplyStackSelection(1,false);
++    a.ui = a.build_ui(); assert!(a.ui.action_point(&apply).is_some());
++    a.action(apply);
++    assert_eq!(a.editor.project.node(1).unwrap().modifiers.iter().map(|m|m.id).collect::<Vec<_>>(),vec![second]);
++    a.action(Action::Undo); assert_eq!(a.editor.project,saved);
 +}
 +
 +#[test]
@@ -810,10 +892,10 @@ diff --git a/crates/app/src/modifier_folders.rs b/crates/app/src/modifier_folder
 new file mode 100644
 --- /dev/null
 +++ b/crates/app/src/modifier_folders.rs
-@@ -0,0 +1,138 @@
+@@ -0,0 +1,146 @@
 +//! Folders are editor organization. Row order is always the evaluation order.
 +use super::*;
-+use crate::ui::{CurveAction, DropdownKind, ModifierAction};
++use crate::ui::{CurveAction, DropdownKind};
 +use std::collections::{BTreeMap, BTreeSet};
 +
 +pub(super) fn folders(project: &poseforge_core::Project, owner: u64, curve: bool) -> Option<&BTreeMap<u64, String>> {
@@ -835,12 +917,13 @@ new file mode 100644
 +    fn stack_active_row(&self, owner: u64, curve: bool) -> Option<u64> {
 +        let n = self.editor.project.node(owner)?;
 +        let folder = self.stack_folder(owner,curve);
++        let query = self.modifier_query().trim().to_lowercase();
 +        if curve {
 +            let (o,id) = self.curves.active_curve_modifier?;
-+            (o == owner && n.curve.as_ref()?.modifiers.iter().any(|m| m.id == id && folder.is_none_or(|f| m.folder == Some(f)))).then_some(id)
++            (o == owner && n.curve.as_ref()?.modifiers.iter().any(|m| m.id == id && folder.is_none_or(|f| m.folder == Some(f)) && self.curve_modifier_matches(m,&query))).then_some(id)
 +        } else {
 +            let (o,m) = self.selected_modifier()?;
-+            (o == owner && folder.is_none_or(|f| m.folder == Some(f))).then_some(m.id)
++            (o == owner && folder.is_none_or(|f| m.folder == Some(f)) && self.modifier_matches(m,&query)).then_some(m.id)
 +        }
 +    }
 +
@@ -848,12 +931,20 @@ new file mode 100644
 +        let Some(row) = self.stack_active_row(owner,curve) else { return BTreeSet::new(); };
 +        if curve { return BTreeSet::from([row]); }
 +        let mut ids = self.modifier_targets_for_action(owner,row);
-+        if let Some(folder) = self.stack_folder(owner,false) {
-+            if let Some(n) = self.editor.project.node(owner) {
-+                ids.retain(|id| n.modifiers.iter().any(|m| m.id == *id && m.folder == Some(folder)));
-+            }
++        let folder = self.stack_folder(owner,false);
++        let query = self.modifier_query().trim().to_lowercase();
++        if let Some(n) = self.editor.project.node(owner) {
++            ids.retain(|id| n.modifiers.iter().any(|m| m.id == *id && folder.is_none_or(|f| m.folder == Some(f)) && self.modifier_matches(m,&query)));
 +        }
 +        ids
++    }
++
++    pub(super) fn apply_stack_selection(&mut self, owner: u64, curve: bool) {
++        if !self.stack_context(owner,curve) { return; }
++        let Some(row) = self.stack_active_row(owner,curve) else { return; };
++        if curve { self.curve_modifier_action(CurveAction::ModifierApply(owner,row)); }
++        else { self.bake_modifier_selection(owner,self.stack_selection(owner,false)); }
++        self.redraw();
 +    }
 +
 +    pub(super) fn switch_stack_folder(&mut self, owner: u64, curve: bool, folder: Option<u64>) {
@@ -868,7 +959,7 @@ new file mode 100644
 +        let existing = folders(&self.editor.project,owner,curve).ok_or("Модификатор недоступен")?;
 +        let ids = self.stack_selection(owner,curve);
 +        let folder = if let Some(name) = name {
-+            if name.trim().is_empty() || name.chars().count() > 100 { return Err("Введите название от 1 до 100 символов".into()); }
++            if name.trim().is_empty() || name.chars().any(char::is_control) || name.chars().count() > 100 { return Err("Введите название от 1 до 100 символов".into()); }
 +            if existing.values().any(|n| n == name) { return Err("Папка с таким названием уже есть".into()); }
 +            Some(existing.keys().next_back().copied().unwrap_or(0).checked_add(1).ok_or("Папка недоступна")?)
 +        } else {
@@ -930,8 +1021,7 @@ new file mode 100644
 +        let browse = DropdownKind::ModifierFolders(owner,curve);
 +        let moving = DropdownKind::MoveToModifierFolder(owner,curve);
 +        let side = ((w-12.)/5.).clamp(16.,28.);
-+        let row = active.unwrap_or(0);
-+        let apply = if curve { Action::Curve(CurveAction::ModifierApply(owner,row)) } else { Action::Modifier(ModifierAction::ApplyRow(owner,row)) };
++        let apply = Action::ApplyStackSelection(owner,curve);
 +        let registry = folders(&self.editor.project,owner,curve);
 +        for (i,(action,icon,on,enabled)) in [
 +            (apply,Icon::Check,false,active.is_some() && editable),
@@ -966,7 +1056,21 @@ diff --git a/crates/app/src/scene_tree.rs b/crates/app/src/scene_tree.rs
  
  #[derive(Clone, Debug)]
  pub(super) enum SceneEntry {
-@@ -754,6 +761,9 @@
+@@ -648,10 +655,9 @@
+         }
+     }
+ 
+-    pub(super) fn draw_scene_tree(&mut self, u: &mut Ui) {
+-        if !self.scene_panel_visible() {
+-            return;
+-        }
++    pub(super) fn draw_scene_tree(&mut self, u: &mut Ui) -> Option<(u64,&'static str)> {
++        if !self.scene_panel_visible() { return None; }
++        let mut hovered_binding = None;
+         let p = u.palette();
+         let r = self.left_panel_rect();
+         u.panel_surface(r, p.panel);
+@@ -754,6 +760,9 @@
              (local+if folders_visible{folder.and_then(|k|folder_levels.get(&k)).copied().unwrap_or(0)}else{0}).min(limit)
          }).collect();
          let lines=continuation_masks(&levels);
@@ -976,12 +1080,13 @@ diff --git a/crates/app/src/scene_tree.rs b/crates/app/src/scene_tree.rs
          let shard_groups: std::collections::BTreeSet<_> = self.editor.project.nodes.iter()
              .filter_map(|node| node.destruction.and_then(|d| d.result)).collect();
          let cap = self.scene_capacity();
-@@ -1107,8 +1117,13 @@
+@@ -1107,8 +1116,14 @@
                          Icon::Folder
                      };
                      icon.draw(u, [x + 25., y + 4., 16., 16.], color);
 +                    let badge = skin_badge(node, bound_joints.contains(&node.id)).filter(|_| x + 61. < lw - 54.);
-+                    if let Some((glyph,_)) = badge {
++                    if let Some((glyph,hint)) = badge {
++                        if ui::contains(r,self.mouse) { hovered_binding = Some((node.id,hint)); }
 +                        glyph.draw(u, [x + 44., y + 5., 15., 15.], if glyph == Icon::SkinBound { p.accent } else { p.muted });
 +                    }
 +                    let gap = if badge.is_some() { 18. } else { 0. };
@@ -991,6 +1096,14 @@ diff --git a/crates/app/src/scene_tree.rs b/crates/app/src/scene_tree.rs
                          &node.name,
                          12.,
                          color,
+@@ -1142,6 +1157,7 @@
+                 Action::ObjectScroll,
+             );
+         }
++        hovered_binding
+     }
+ }
+ 
 diff --git a/crates/app/src/trajectory.rs b/crates/app/src/trajectory.rs
 --- a/crates/app/src/trajectory.rs
 +++ b/crates/app/src/trajectory.rs
@@ -1100,15 +1213,16 @@ diff --git a/crates/app/src/ui.rs b/crates/app/src/ui.rs
      SurfaceModifierAdd,
      ArrayMode(u64,u64),
      ArrayCurve(u64,u64), WrapProfile(u64,u64), ScatterType(u64,u64), ScatterObject(u64,u64),
-@@ -778,6 +780,7 @@
+@@ -778,6 +780,8 @@
      VertexSize,
      ToolPanelTransparency,
      ModifierSearch,
 +    NewModifierFolder(u64, bool),
++    ApplyStackSelection(u64, bool),
      CurvePointSearch(u64),
      CurvePointClear(u64),
      RouteScroll(u64, RouteList, i8),
-@@ -1108,7 +1111,7 @@
+@@ -1108,7 +1112,7 @@
      pub fn is_field(&self) -> bool {
          if matches!(self, Self::Author(AuthorAction::ArrayDistance)) { return true; }
          if matches!(self,Self::Construction(ConstructionAction::Field(_))|Self::Author(AuthorAction::SimplifyRatio|AuthorAction::MirrorField(_))) {return true;}
@@ -1117,10 +1231,12 @@ diff --git a/crates/app/src/ui.rs b/crates/app/src/ui.rs
          if matches!(self, Self::BoneDisplay(BoneDisplayAction::BodyColor | BoneDisplayAction::JointColor | BoneDisplayAction::Size(_))) { return true; }
          if matches!(self,Self::Modifier(ModifierAction::Field(..))) {return true;}
          if matches!(self,Self::Fx(FxAction::Field(_)|FxAction::Color|FxAction::KeyColor(_)|FxAction::SmokeColor)) {return true;}
-@@ -1289,6 +1292,9 @@
+@@ -1289,6 +1293,11 @@
              Self::Modifier(ModifierAction::Reset(..)) => Some("Сбросить параметры выбранных модификаторов"),
              Self::Modifier(ModifierAction::PickCurve(..)) => Some("Выбрать кривую в сцене или в дереве · Esc — отмена"),
              Self::Modifier(ModifierAction::Select(..)) => Some("Shift — диапазон · Ctrl — добавить или снять выделение · перетащите для перемещения"),
++            Self::ApplyStackSelection(_,true) => Some("Применить к кривой до этой строки"),
++            Self::ApplyStackSelection(_,false) => Some("Применить выбранные модификаторы к исходной сетке"),
 +            Self::NewModifierFolder(..) => Some("Название папки модификаторов"),
 +            Self::DropdownOpen(DropdownKind::ModifierFolders(..)) => Some("Открыть или создать папку модификаторов"),
 +            Self::DropdownOpen(DropdownKind::MoveToModifierFolder(..)) => Some("Переместить выбранные модификаторы в папку"),

@@ -48,7 +48,7 @@ diff --git a/crates/app/src/animation_interaction_tests.rs b/crates/app/src/anim
 +
 +#[test]
 +fn spatial_bezier_handles_respect_unequal_intervals_and_edit_only_one_tangent() {
-+    use super::animation_overlay::MotionGrip;
++    use crate::animation_overlay::MotionGrip;
 +    let mut a = animation_app();
 +    a.editor.selected = Some(2);
 +    a.editor.project.nodes[1].parent = Some(1);
@@ -258,15 +258,16 @@ diff --git a/crates/app/src/animation_timeline.rs b/crates/app/src/animation_tim
 diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
 --- a/crates/app/src/app.rs
 +++ b/crates/app/src/app.rs
-@@ -274,6 +274,7 @@
+@@ -274,6 +274,8 @@
  mod color_swatches;
  #[path = "modifier_controls.rs"]
  mod modifier_controls;
++#[path = "modifier_folders.rs"]
 +mod modifier_folders;
  #[path = "optical_controls.rs"]
  mod optical_controls;
  #[path = "surface_edit_preview.rs"]
-@@ -3395,6 +3396,7 @@
+@@ -3395,6 +3397,7 @@
              Action::MeshOpacity => self.input(a,ui::number_caption((self.preferences.mesh_opacity*100.) as f64)),
              Action::ToolPanelTransparency => self.input(a, ui::number_caption((self.preferences.tool_panel_transparency * 100.) as f64)),
              Action::CameraEffectSearch => self.input(a,self.camera_effects.query.clone()),
@@ -274,7 +275,7 @@ diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
              Action::ModifierSearch => { let query=self.modifier_query().to_owned(); self.input(a,query); }
              Action::CurvePointSearch(id) if self.selected_curve().is_some_and(|(owner,_)| owner==id) => {
                  let query=self.point_query(id).to_owned();
-@@ -5033,12 +5035,12 @@
+@@ -5033,12 +5036,12 @@
                          .map(|n| n.name.as_str())
                          .unwrap_or("не настроен")
                  ),

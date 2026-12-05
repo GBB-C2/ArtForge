@@ -72,7 +72,19 @@ diff --git a/crates/app/src/animation_interaction_tests.rs b/crates/app/src/anim
      a.editor.selected=Some(2);
      a.editor.project.nodes[1].parent=Some(1);
      a.editor.project.nodes[0].transform.scale=Vec3::new(1.7,0.65,1.3);
-@@ -776,7 +777,8 @@
+@@ -722,6 +723,11 @@
+     let original=a.editor.project.clone();
+     let baseline=a.editor.undo_len();
+     let start=screen(&a);
++    a.animation_overlay.editing=false;
++    a.ui=a.build_ui();a.mouse=start;
++    assert!(!a.motion_key_pointer_down());
++    assert_eq!(a.editor.project,original);
++    a.action(Action::Animation(Control::ToggleMotionEdit));
+     a.ui=a.build_ui();
+     a.mouse=start;
+     a.mouse_down(MouseButton::Left);
+@@ -776,7 +782,8 @@
      let pose = poseforge_core::evaluate_base(&a.editor.project, a.editor.active_clip, time, &Default::default()).unwrap();
      a.target = pose.global[&2].w_axis.truncate();
      a.set_time(time - 0.05);
@@ -82,7 +94,17 @@ diff --git a/crates/app/src/animation_interaction_tests.rs b/crates/app/src/anim
      assert!(a.animation_overlay.path);
      assert_eq!(a.editor.time,time);
      let converted = a.editor.project.clone();
-@@ -833,7 +835,8 @@
+@@ -799,6 +806,9 @@
+     for side in [MotionGrip::Incoming, MotionGrip::Outgoing] {
+         let start = pixels(&mut a).into_iter().find(|(grip,_)|*grip==side).unwrap().1;
+         let history = a.editor.undo_len();
++        a.animation_overlay.bezier_handles=false;
++        assert!(a.animation_overlay.pick_motion(0,2,a.view().view_projection(),a.viewport(),start,a.editor.time).is_none_or(|pick|pick.grip==MotionGrip::Key));
++        a.animation_overlay.bezier_handles=true;
+         let end = [start[0]+22.,start[1]-19.];
+         for cancel in [true,false] {
+             a.ui = a.build_ui();
+@@ -833,7 +843,8 @@
      // Flat slopes imported from STEP or authored in the graph still have two pickable grips.
      a.editor.project.clips[0].channels[2].interpolation = Interpolation::Step;
      a.set_time(time);
@@ -92,7 +114,7 @@ diff --git a/crates/app/src/animation_interaction_tests.rs b/crates/app/src/anim
      let flat = pixels(&mut a);
      assert_eq!(flat.len(),2);
      assert!((flat[0].1[0]-flat[1].1[0]).hypot(flat[0].1[1]-flat[1].1[1]) >= 15.);
-@@ -842,3 +845,31 @@
+@@ -842,3 +853,31 @@
          assert!(picked.grip==side);
      }
  }
@@ -416,7 +438,7 @@ diff --git a/crates/app/src/curve_tools.rs b/crates/app/src/curve_tools.rs
 -        self.save_curve_stack(owner,c);
 -    }
 -    fn save_curve_stack(&mut self,owner:u64,c:CurveData) -> bool {
-+        self.move_stack_rows(owner,true,&std::collections::BTreeSet::from([row]),false);
++        self.move_stack_rows(owner,owner,true,&std::collections::BTreeSet::from([row]),false);
 +    }
 +    pub(super) fn save_curve_stack(&mut self,owner:u64,c:CurveData) -> bool {
          let result=self.editor.set_curve(owner,c);
@@ -807,7 +829,7 @@ diff --git a/crates/app/src/modifier_controls_tests.rs b/crates/app/src/modifier
      a.action(Action::Undo); assert_eq!(a.editor.project,saved);
  }
  
-@@ -998,3 +1001,77 @@
+@@ -998,3 +1001,105 @@
      a.write_stack_folder(owner,true,None,None).unwrap();
      a.action(Action::Undo); assert_eq!(a.editor.project,saved);
  }
@@ -854,6 +876,12 @@ diff --git a/crates/app/src/modifier_controls_tests.rs b/crates/app/src/modifier
 +    assert_eq!(result.roots,vec![Item::Folder(g),Item::Folder(f),Item::Row(first)]);
 +    assert_eq!(result.flat(),vec![(second,Some(f)),(first,None)]);
 +    assert!(a.procedural.expanded.is_empty());
++    let start=locate(&mut a,folder(f),0.5);
++    let end=locate(&mut a,Action::ModifierDrop(1,first),0.8);
++    a.mouse_move(start);a.mouse_down(MouseButton::Left);a.mouse_move(end);a.mouse_up(MouseButton::Left);
++    let result=a.stack_tree(1,false).unwrap();
++    assert_eq!(result.roots,vec![Item::Folder(g),Item::Row(first),Item::Folder(f)]);
++    assert_eq!(result.flat(),vec![(first,None),(second,Some(f))]);
 +    let saved=a.editor.project.clone();
 +    let restored:Project=serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
 +    a.editor=Editor::new(restored);assert_eq!(a.stack_tree(1,false).unwrap(),result);
@@ -885,6 +913,28 @@ diff --git a/crates/app/src/modifier_controls_tests.rs b/crates/app/src/modifier
 +    assert_eq!(a.editor.undo_len(),history+1);a.action(Action::Undo);assert_eq!(a.editor.project,original);
 +}
 +
++
++#[test]
++fn cross_mesh_drop_uses_the_destination_folder_and_restores_both_objects_on_undo() {
++    let mut a=app();
++    let row=add(&mut a,K::Mirror);a.procedural.expanded.clear();
++    a.action(Action::Select(2));a.set_properties_tab(8);
++    let anchor=add(&mut a,K::Array);
++    a.write_stack_folder(2,false,None,Some("Копии")).unwrap();let folder=a.stack_folder(2,false).unwrap();
++    a.toggle_stack_folder(2,false,folder);
++    let original=a.editor.project.clone();
++    for copy in [false,true] {
++        let target=point(&mut a,Action::StackFolderRow(2,false,folder),false);
++        a.mouse=target;
++        assert!(a.move_stack_rows(1,2,false,&BTreeSet::from([row]),copy));
++        let target=&a.editor.project.node(2).unwrap().modifiers;
++        assert_eq!(target.len(),2);assert_eq!(target[0].id,anchor);
++        assert!(target.iter().all(|m|m.folder==Some(folder)));
++        assert_eq!(a.editor.project.node(1).unwrap().modifiers.len(),usize::from(copy));
++        assert!(a.procedural.collapsed_folders.contains(&(2,false,folder)));
++        a.action(Action::Undo);assert_eq!(a.editor.project,original);
++    }
++}
 diff --git a/crates/app/src/modifier_folders.rs b/crates/app/src/modifier_folders.rs
 --- a/crates/app/src/modifier_folders.rs
 +++ b/crates/app/src/modifier_folders.rs
@@ -986,7 +1036,7 @@ diff --git a/crates/app/src/modifier_folders.rs b/crates/app/src/modifier_folder
          }
      }
  
-@@ -125,22 +53,268 @@
+@@ -125,22 +53,272 @@
          let folder = self.stack_folder(owner,curve);
          let browse = DropdownKind::ModifierFolders(owner,curve);
          let moving = DropdownKind::MoveToModifierFolder(owner,curve);
@@ -1020,7 +1070,7 @@ diff --git a/crates/app/src/modifier_folders.rs b/crates/app/src/modifier_folder
 +
 +fn order_rows<T>(rows:&mut [T], tree:&Tree, id:impl Fn(&T)->u64, set_folder:impl Fn(&mut T,Option<u64>)) {
 +    let order:BTreeMap<_,_>=tree.flat().into_iter().enumerate().map(|(i,(key,parent))|(key,(i,parent))).collect();
-+    for row in rows.iter_mut() {set_folder(row,order[&id(row)].1);}
++    for row in rows.iter_mut() {let parent=order[&id(row)].1; set_folder(row,parent);}
 +    rows.sort_by_key(|row|order[&id(row)].0);
 +}
 +
@@ -1166,6 +1216,8 @@ diff --git a/crates/app/src/modifier_folders.rs b/crates/app/src/modifier_folder
 +    pub(super) fn begin_stack_folder_drag(&mut self,owner:u64,curve:bool,folder:u64) {
 +        if !self.stack_context(owner,curve) || !self.resolve_input(){return;}
 +        self.procedural.folder_view=Some((owner,curve,folder));
++        if curve { self.curves.active_curve_modifier=None; }
++        else { self.procedural.selected=None; self.procedural.marked.clear(); self.procedural.anchor=None; }
 +        self.drag=Some(Drag::StackFolder{owner,curve,folder,start:self.mouse,history:self.editor.undo_len()});
 +        self.drag_button=Some(MouseButton::Left); self.redraw();
 +    }
@@ -1179,32 +1231,34 @@ diff --git a/crates/app/src/modifier_folders.rs b/crates/app/src/modifier_folder
 +        }
 +    }
 +
-+    pub(super) fn move_stack_rows(&mut self,owner:u64,curve:bool,ids:&BTreeSet<u64>,copy:bool)->bool {
++    pub(super) fn move_stack_rows(&mut self,source:u64,owner:u64,curve:bool,ids:&BTreeSet<u64>,copy:bool)->bool {
 +        if !self.stack_context(owner,curve){return false;}
 +        let Some((drop,_))=self.stack_drop(owner,curve,false) else{return false;};
 +        let Some(mut tree)=self.stack_tree(owner,curve) else{return false;};
 +        let mut draft=None;
-+        let mut copied=Vec::new();
-+        if copy && !curve {
++        let mut transferred=Vec::new();
++        let collapsed_target=match drop { Drop::Inside(f) if self.procedural.collapsed_folders.contains(&(owner,curve,f))=>Some(f), _=>None };
++        let disclosures=self.modifier_disclosures(source,ids);
++        if !curve && (copy || source!=owner) {
 +            let mut editor=Editor::new(self.editor.project.clone());
-+            match editor.transfer_modifiers(owner,ids,owner,None,true) {
++            match editor.transfer_modifiers(source,ids,owner,None,copy) {
 +                Err(e)=>{self.status=e.to_string();return true;}
 +                Ok(rows)=>{
-+                    copied=rows;
++                    transferred=rows;
 +                    let n=editor.project.node(owner).unwrap();
 +                    tree=Tree::read(n.modifiers.iter().map(|m|(m.id,m.folder)),&n.modifier_folders,&n.modifier_folder_positions);
 +                    draft=Some(editor.project);
 +                }
 +            }
 +        }
-+        let targets=copied.iter().copied().collect();
-+        let changed=tree.move_rows(if copy && !curve {&targets}else{ids},drop);
++        let targets=transferred.iter().copied().collect();
++        let changed=tree.move_rows(if draft.is_some() {&targets}else{ids},drop);
 +        if changed || draft.is_some() {
 +            match self.commit_stack_tree(owner,curve,&tree,None,draft) {
 +                Err(e)=>self.status=e,
-+                Ok(()) if !copied.is_empty()=>{
-+                    let disclosures=self.modifier_disclosures(owner,ids);
-+                    self.select_transferred_modifiers(owner,owner,&disclosures,&copied,true);
++                Ok(()) if !transferred.is_empty()=>{
++                    self.select_transferred_modifiers(source,owner,&disclosures,&transferred,copy);
++                    if let Some(f)=collapsed_target {self.procedural.collapsed_folders.insert((owner,curve,f));}
 +                }
 +                Ok(())=>{}
 +            }
@@ -1250,7 +1304,7 @@ diff --git a/crates/app/src/modifier_folders.rs b/crates/app/src/modifier_folder
 +        let (start,folder)=match &self.drag {
 +            Some(Drag::StackFolder{owner:o,curve:c,start,..}) if *o==owner && *c==curve=>(*start,true),
 +            Some(Drag::Curve(super::curve_controls::CurveDrag::Modifier{owner:o,start,..})) if curve && *o==owner=>(*start,false),
-+            Some(Drag::Scene(d)) if !curve && matches!(d.source,super::scene_organization::Source::Modifier{node,..} if node==owner)=>(d.start,false),
++            Some(Drag::Scene(d)) if !curve && matches!(d.source,super::scene_organization::Source::Modifier{..})=>(d.start,false),
 +            _=>return,
 +        };
 +        if (self.mouse[0]-start[0]).hypot(self.mouse[1]-start[1])<6.{return;}
@@ -1272,15 +1326,17 @@ diff --git a/crates/app/src/scene_organization.rs b/crates/app/src/scene_organiz
      lights: Vec<(usize, Light)>,
      history: usize,
  }
-@@ -770,6 +770,7 @@
+@@ -770,6 +770,9 @@
                  let ids:BTreeSet<_>=rows.iter().map(|m|m.id).collect();
                  let disclosures=self.modifier_disclosures(node,&ids);
                  let copy=self.modifiers.control_key();
-+                if self.editor.project.node(node).is_some_and(|n|!n.modifier_folders.is_empty()) && self.move_stack_rows(node,false,&ids,copy) {return;}
++                if let Some(target)=self.modifier_context_owner().filter(|&id|self.editor.project.node(id).is_some_and(|n|!n.modifier_folders.is_empty())) {
++                    if self.move_stack_rows(node,target,false,&ids,copy) {return;}
++                }
                  if let Some((SceneEntry::Collection(folder),_))=self.scene_row_at() {
                      if !self.folder_modifiers_editable(folder){return;}
                      let r=self.editor.transfer_modifiers_to_folder(node,&ids,folder,copy);
-@@ -843,6 +844,7 @@
+@@ -843,6 +846,7 @@
          let (start,modifier_panel,camera_panel,curve_drag)=match &self.drag {
              Some(Drag::Scene(d))=>(d.start,matches!(d.source,Source::Modifier{..}) && self.surface.tab==8,
                  matches!(d.source,Source::CameraEffect{..}) && self.surface.tab==0,false),
@@ -1288,7 +1344,7 @@ diff --git a/crates/app/src/scene_organization.rs b/crates/app/src/scene_organiz
              Some(Drag::Curve(super::curve_controls::CurveDrag::Modifier{start,..}))=>(*start,true,false,true),
              _=>{self.scene_tools.edge_scroll_since=None;return;}
          };
-@@ -909,6 +911,12 @@
+@@ -909,6 +913,12 @@
      }
  
      pub(super) fn draw_scene_drag(&self, u: &mut Ui) {
@@ -1554,7 +1610,7 @@ diff --git a/crates/core/src/modifier_tree.rs b/crates/core/src/modifier_tree.rs
 new file mode 100644
 --- /dev/null
 +++ b/crates/core/src/modifier_tree.rs
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,116 @@
 +//! Order of folder headers and their children in an object's modifier stack.
 +use std::collections::{BTreeMap, BTreeSet};
 +
@@ -1574,7 +1630,8 @@ new file mode 100644
 +    pub fn read(rows: impl Iterator<Item=(u64,Option<u64>)>, names: &BTreeMap<u64,String>, positions: &BTreeMap<u64,usize>) -> Self {
 +        let mut tree = Self { roots:Vec::new(), children:names.keys().map(|&id|(id,Vec::new())).collect() };
 +        for (row,folder) in rows {
-+            if let Some((id,children)) = folder.and_then(|id| Some((id,tree.children.get_mut(&id)?))) {
++            if let Some(id) = folder.filter(|id| tree.children.contains_key(id)) {
++                let children=tree.children.get_mut(&id).unwrap();
 +                if children.is_empty() { tree.roots.push(Item::Folder(id)); }
 +                children.push(row);
 +            } else { tree.roots.push(Item::Row(row)); }
@@ -1707,4 +1764,31 @@ diff --git a/crates/core/src/modifiers.rs b/crates/core/src/modifiers.rs
 +            self.modifier_folder_positions.clear();
 +        }
 +    }
++}
+diff --git a/crates/core/tests/modifiers.rs b/crates/core/tests/modifiers.rs
+--- a/crates/core/tests/modifiers.rs
++++ b/crates/core/tests/modifiers.rs
+@@ -492,3 +492,23 @@
+     assert_eq!(zero.indices, shifted.indices);
+     assert_eq!(evaluate(&input, wave(0.)).vertices, zero.vertices);
+ }
++
++#[test]
++fn stack_folders_keep_empty_anchors_and_move_all_children_in_evaluation_order() {
++    use poseforge_core::modifier_tree::{Drop,Item,Tree};
++    let names=std::collections::BTreeMap::from([(1,"first".into()),(2,"empty".into())]);
++    let rows=[(10,None),(20,Some(1)),(30,None),(40,Some(1))];
++    let mut t=Tree::read(rows.into_iter(),&names,&Default::default());
++    assert_eq!(t.children[&1],vec![20,40]);
++    assert!(t.move_folder(2,Drop::Before(Item::Row(30))));
++    assert!(t.move_folder(1,Drop::After(Item::Row(30))));
++    assert_eq!(t.flat(),vec![(10,None),(30,None),(20,Some(1)),(40,Some(1))]);
++    assert_eq!(t.roots,vec![Item::Row(10),Item::Folder(2),Item::Row(30),Item::Folder(1)]);
++    assert_eq!(t.folder_end(2),1);
++    let ids=std::collections::BTreeSet::from([20,30]);
++    assert!(t.move_rows(&ids,Drop::Inside(2)));
++    assert_eq!(t.children[&2],vec![30,20]);
++    assert!(!t.move_rows(&ids,Drop::Inside(2)));
++    assert_eq!(Tree::read(t.flat().into_iter(),&names,&t.positions()),t);
++    assert!(!t.move_folder(2,Drop::After(Item::Row(20))));
 +}

@@ -83,8 +83,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ${{ runner.temp }}/artwork-target
-          key: artwork-15-test-binaries-v1
+          key: artwork-15-test-binaries-v2
           restore-keys: |
+            artwork-15-test-binaries-v1
             artwork-15-msvc-v1
             artwork-14-test-binaries-v1
             artwork-14-msvc-v1
@@ -167,7 +168,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ${{ runner.temp }}/artwork-target
-          key: artwork-15-test-binaries-v1
+          key: artwork-15-test-binaries-v2
 
       - name: Verify the packaged editor renders five camera grades
         shell: pwsh

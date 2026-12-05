@@ -20,7 +20,7 @@ diff --git a/START_HERE_RU.md b/START_HERE_RU.md
 +
 +**Текст.** Выберите надпись и откройте «Модификаторы». К тексту можно добавить зеркало, массив, подразделение, толщину, фаску, скручивание, сужение, изгиб и волну. Вы можете менять строку, шрифт и параметры, пока стек открыт для редактирования. Если текст идёт по кривой, основой служит форма букв в текущем кадре. Применение включённого геометрического модификатора превращает надпись в меш. Ctrl+Z восстанавливает редактируемый текст и стек.
 +
-+**UV-карты.** Выберите меш, откройте редактор UV и выберите карту в правой панели. «Копия карты» создаёт следующую карту с теми же координатами. Выделите вершины или острова и нажмите «Выровнять U», «Выровнять V», «Отразить U» или «Отразить V». Поле «Отступ островов, %» задаёт зазор при развёртке и упаковке в процентах от стороны UV-квадрата. Значение 2 означает зазор 2 %. Координаты меняются только в выбранной карте. Пометки швов общие для всех карт меша.
++**UV-карты.** Выберите меш, откройте редактор UV и выберите карту в правой панели. «Копия карты» создаёт следующую карту с теми же координатами. Выделите вершины или острова и нажмите «Выровнять U», «Выровнять V», «Отразить U» или «Отразить V». Поле «Отступ островов, %» задаёт зазор при развёртке и упаковке в процентах от стороны UV-квадрата. Значение 2 означает зазор 2 %. Координаты меняются только в выбранной карте. Пометки швов общие для всех карт меша. Для ручной UV-правки надписи нажмите «Преобразовать текст в меш» прямо в окне UV.
  
  **Модификаторы.** Галочка над списком применяет весь стек объекта, включая свёрнутые папки и строки, скрытые поиском. Галочка на карточке действует на выбранные строки меша или на часть стека кривой до этой карточки. Стрелки сверху отменяют и повторяют правку. Значок папки открывает меню создания папки. Перетащите папку за название или за точки, чтобы переставить её вместе с содержимым. Бросьте модификатор в середину заголовка папки, чтобы поместить его внутрь. У верхнего или нижнего края заголовка он попадёт в корень списка. Стрелка слева сворачивает содержимое.
  
@@ -57,9 +57,10 @@ diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
 diff --git a/crates/app/src/locale/english.rs b/crates/app/src/locale/english.rs
 --- a/crates/app/src/locale/english.rs
 +++ b/crates/app/src/locale/english.rs
-@@ -1,5 +1,21 @@
+@@ -1,5 +1,22 @@
  //! English workspace text. Numbered slots preserve dynamic values and their order.
  pub(super) static LABELS: &[(&str, &str)] = &[
++    ("Для ручной правки UV преобразуйте текст в меш", "Convert text to a mesh to edit its UVs manually"),
 +    ("UV-карта недоступна", "This UV map is unavailable"),
 +    ("UV-карты", "UV maps"),
 +    ("Выберите UV для преобразования", "Select UVs to transform"),
@@ -82,10 +83,11 @@ diff --git a/crates/app/src/locale/english.rs b/crates/app/src/locale/english.rs
 diff --git a/crates/app/src/locale/translations.rs b/crates/app/src/locale/translations.rs
 --- a/crates/app/src/locale/translations.rs
 +++ b/crates/app/src/locale/translations.rs
-@@ -1,6 +1,22 @@
+@@ -1,6 +1,23 @@
  //! Offline UI catalog keyed by the shared English message. Columns are de, ko, ja and zh-Hans.
  #[rustfmt::skip]
  pub(super) static TEXT: &[(&str, [&str; 4])] = &[
++    ("Convert text to a mesh to edit its UVs manually", ["Text in ein Mesh umwandeln, um seine UVs manuell zu bearbeiten", "UV를 직접 편집하려면 텍스트를 메시로 변환하세요", "UVを手動で編集するにはテキストをメッシュに変換してください", "将文本转换为网格以手动编辑 UV"]),
 +    ("This UV map is unavailable", ["Diese UV-Karte ist nicht verfügbar", "이 UV 맵을 사용할 수 없습니다", "このUVマップは使用できません", "此 UV 贴图不可用"]),
 +    ("UV maps", ["UV-Karten", "UV 맵", "UVマップ", "UV 贴图"]),
 +    ("Select UVs to transform", ["UV-Punkte zum Transformieren auswählen", "변환할 UV를 선택하세요", "変形するUVを選択してください", "请选择要变换的 UV"]),
@@ -164,6 +166,28 @@ diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_contr
          } else {
              "Исходная геометрия сохранена"
          };
+diff --git a/crates/app/src/modifier_controls_tests.rs b/crates/app/src/modifier_controls_tests.rs
+--- a/crates/app/src/modifier_controls_tests.rs
++++ b/crates/app/src/modifier_controls_tests.rs
+@@ -1103,3 +1103,18 @@
+         a.action(Action::Undo);assert_eq!(a.editor.project,original);
+     }
+ }
++
++#[test]
++fn editable_text_exposes_the_full_add_menu_and_keeps_the_caption() {
++    let mut a = app();
++    let id = a.editor.create_text(poseforge_core::TextSettings::default()).unwrap();
++    a.editor.selected = Some(id);
++    for (index, kind) in K::ALL.into_iter().enumerate() {
++        click(&mut a, Action::DropdownOpen(DropdownKind::ModifierAdd));
++        a.choose_dropdown(index);
++        let owner = a.editor.project.node(id).unwrap();
++        assert_eq!(owner.modifiers.last().unwrap().settings.kind(), kind);
++        assert!(owner.text.is_some());
++        a.editor.undo();
++    }
++}
 diff --git a/crates/app/src/modifier_grips.rs b/crates/app/src/modifier_grips.rs
 --- a/crates/app/src/modifier_grips.rs
 +++ b/crates/app/src/modifier_grips.rs
@@ -668,7 +692,7 @@ diff --git a/crates/app/src/uv_editor.rs b/crates/app/src/uv_editor.rs
          );
          if self.result(r).is_some() {
              self.invalidate_geometry();
-@@ -734,9 +794,9 @@
+@@ -734,13 +794,25 @@
              .uv
              .node
              .and_then(|id| self.editor.editable_mesh(id).ok());
@@ -680,7 +704,23 @@ diff --git a/crates/app/src/uv_editor.rs b/crates/app/src/uv_editor.rs
              13.,
              p.accent,
          );
-@@ -830,23 +890,26 @@
+         let Some(mesh) = mesh else {
++            if let Some((id, _)) = self.selected_text() {
++                u.fitted_label([x + 14., y + 62., w - 28., 24.],
++                    "Для ручной правки UV преобразуйте текст в меш", 12., p.text);
++                let r = [x + 14., y + 96., w - 28., 30.];
++                if self.text_editable(id) && !self.editor.playing {
++                    u.icon_button(r, "Преобразовать текст в меш",
++                        Action::Text(ui::TextAction::Convert), false, Icon::Object);
++                } else {
++                    u.disabled_button(r, "Преобразовать текст в меш");
++                }
++                return;
++            }
+             u.fitted_label(
+                 [x + 14., y + 62., w - 28., 24.],
+                 "Выберите меш в просмотре справа",
+@@ -830,23 +902,26 @@
          }
          let a = self.uv_screen(Vec2::new(0., 1.));
          u.surface_outline([a.x, a.y, self.uv_unit(), self.uv_unit()], p.muted);
@@ -711,7 +751,7 @@ diff --git a/crates/app/src/uv_editor.rs b/crates/app/src/uv_editor.rs
                      [heat, 0.7 * (1. - heat), 1. - heat, 1.]
                  } else {
                      p.text
-@@ -861,7 +924,8 @@
+@@ -861,7 +936,8 @@
          }
          if self.uv.mode == 0 {
              for (i, v) in mesh.vertices.iter().enumerate() {
@@ -721,7 +761,7 @@ diff --git a/crates/app/src/uv_editor.rs b/crates/app/src/uv_editor.rs
                  let selected = self.uv.selected.contains(&i);
                  let size = if selected { 5. } else { 3. };
                  u.rect(
-@@ -906,6 +970,34 @@
+@@ -906,6 +982,34 @@
          app.authoring.editing = Some(1);
          app
      }
@@ -756,7 +796,7 @@ diff --git a/crates/app/src/uv_editor.rs b/crates/app/src/uv_editor.rs
      #[test]
      fn uv_drag_cancel_commit_and_pan_keep_document_and_view_ownership() {
          let mut a = app();
-@@ -1071,8 +1163,8 @@
+@@ -1071,8 +1175,8 @@
      fn uv_job_preparation_is_cancelled_or_valid_and_instances_stay_independent() {
          let a = app();
          let original = a.editor.project.clone();
@@ -1006,6 +1046,17 @@ diff --git a/crates/core/src/modifiers.rs b/crates/core/src/modifiers.rs
          let baked=self.project.surface_stage(node,source,&selected,&scene.global,cancel)?;
          self.commit_modifier_rows(owner,ids,baked,&scene,cancel)
      }
+diff --git a/crates/core/src/polygon_edit.rs b/crates/core/src/polygon_edit.rs
+--- a/crates/core/src/polygon_edit.rs
++++ b/crates/core/src/polygon_edit.rs
+@@ -71,6 +71,7 @@
+         | MeshEdit::Slide { .. }
+         | MeshEdit::WeightedTransform { .. }
+         | MeshEdit::Uv(_)
++        | MeshEdit::UvLayer { .. }
+         | MeshEdit::VertexBevel { .. } | MeshEdit::VertexBevelProfile { .. } | MeshEdit::EdgeBevelFiltered { .. }
+         | MeshEdit::EdgeBevel { .. }
+         | MeshEdit::MergeVertices { .. }
 diff --git a/crates/core/src/uv_edit.rs b/crates/core/src/uv_edit.rs
 --- a/crates/core/src/uv_edit.rs
 +++ b/crates/core/src/uv_edit.rs

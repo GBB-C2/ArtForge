@@ -1515,6 +1515,20 @@ diff --git a/crates/app/src/viewport33_tests.rs b/crates/app/src/viewport33_test
      for name in ["5582ff", "13ff86", "#5582FF", "#13FF86"] {
          assert_eq!(ui::Accent::from_name(name), ui::Accent::Blue);
          assert_eq!(Preferences::from_json(&serde_json::json!({"accent": name})).accent, ui::Accent::Blue);
+@@ -290,8 +291,12 @@
+         assert_eq!(a.preferences.right_panel, visible);
+         for tab in [0, 1, 3, 6, 7, 9, 13] {
+             a.action(Action::Uv(ui::UvAction::Open));
++            assert_eq!(a.authoring.editing, Some(1));
+             a.action(Action::SurfaceTab(tab));
+-            assert!(!a.uv.open); assert_eq!(a.surface.tab, tab);
++            assert!(!a.uv.open);
++            // UV editing leaves the mesh in edit mode, where the shared tab shows Geometry.
++            let expected = if matches!(tab, 0 | 7) { 7 } else { tab };
++            assert_eq!(a.surface.tab, expected);
+             assert!(a.preferences.right_panel);
+         }
+         assert_eq!(a.editor.project, original);
 diff --git a/crates/app/src/workspace42_tests.rs b/crates/app/src/workspace42_tests.rs
 --- a/crates/app/src/workspace42_tests.rs
 +++ b/crates/app/src/workspace42_tests.rs

@@ -84,6 +84,44 @@ jobs:
           key: artwork-14-test-binaries-v1
           restore-keys: artwork-14-msvc-v1
 
+      - name: Verify unchanged source against the compiled dependency cache
+        if: steps.restore_deps.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: |
+          @'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          
+          root = Path(os.environ["ARTWORK_ROOT"])
+          target = Path(os.environ["CARGO_TARGET_DIR"])
+          exe = target/"x86_64-pc-windows-msvc/release/3d-artwork.exe"
+          changed_test = "crates/app/src/viewport33_tests.rs"
+          outputs = {"3D-Artwork-Blender.zip", "3DArtWork.exe", "dxcompiler.dll", "dxil.dll", "SHA256SUMS.txt"}
+          files = sorted((p.relative_to(root).as_posix(), p) for p in root.rglob("*")
+                         if p.is_file() and p.relative_to(root).parts[0] != "checks"
+                         and p.relative_to(root).as_posix() != changed_test and p.name not in outputs)
+          digest = hashlib.sha256()
+          for name, path in files:
+              digest.update(name.encode("utf-8") + bytes(1) + hashlib.sha256(path.read_bytes()).digest())
+          if exe.is_file() and hashlib.sha256(exe.read_bytes()).hexdigest() == "f8d7a0d908233bb2d5b4ed1838631878fac0f069ad9c71c8fa3597df650d3d16" and digest.hexdigest() == "6e73db76b51e09774a6e5495799ac7afffc299b2e1ec9fa7f4f07daee16bfc96":
+              # Cargo uses mtimes for local inputs. Preserve freshness only for content proven
+              # identical to the cache-producing run. The updated test always remains fresh.
+              cutoff = 1796497380000000000
+              original = {}
+              for name, path in files:
+                  stat = path.stat()
+                  if stat.st_mtime_ns > cutoff:
+                      original[name] = [stat.st_atime_ns, stat.st_mtime_ns]
+                      os.utime(path, ns=(stat.st_atime_ns, cutoff))
+              (Path(os.environ["RUNNER_TEMP"])/"artwork-source-times.json").write_text(json.dumps(original), encoding="utf-8")
+              print("Verified cached binary and", len(files), "unchanged source files")
+          else:
+              print("Source or executable differs; Cargo will rebuild normally")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Build the native release executable
         shell: pwsh
         run: |
@@ -163,6 +201,20 @@ jobs:
             ~/.cargo/registry
             ${{ runner.temp }}/artwork-target
           key: artwork-14-test-binaries-v1
+
+      - name: Restore source dates before packaging
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path
+          import os, json
+          timestamps = Path(os.environ["RUNNER_TEMP"])/"artwork-source-times.json"
+          if timestamps.is_file():
+              root = Path(os.environ["ARTWORK_ROOT"])
+              for name, pair in json.loads(timestamps.read_text(encoding="utf-8")).items():
+                  os.utime(root/name, ns=tuple(pair))
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify the packaged editor renders five camera grades
         shell: pwsh

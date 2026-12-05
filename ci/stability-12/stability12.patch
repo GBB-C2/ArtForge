@@ -925,7 +925,17 @@ diff --git a/crates/app/src/curve_controls.rs b/crates/app/src/curve_controls.rs
 diff --git a/crates/app/src/curve_tools.rs b/crates/app/src/curve_tools.rs
 --- a/crates/app/src/curve_tools.rs
 +++ b/crates/app/src/curve_tools.rs
-@@ -288,6 +288,9 @@
+@@ -269,7 +269,8 @@
+             if unlocked && available {u.quiet_icon_button(r,label,Action::Curve(act),selected,icon);}
+             else {u.disabled_icon_button(r,label,icon);}
+         };
+-        button(u,[x,177.,w,27.],"Редактировать точки",C::EditPoints,Icon::Vertex,true,self.curves.edit_points);
++        button(u,[x,177.,w-34.,27.],"Редактировать точки",C::EditPoints,Icon::Vertex,true,self.curves.edit_points);
++        u.quiet_icon_button([x+w-28.,177.,28.,27.],"",Action::Primitive(ui::PrimitiveAction::Open),false,Icon::Settings);
+         for (i,(label,a,icon,on)) in [
+             ("Разделить сегмент",C::Split,Icon::Subdivide,n+if cubic{3}else{1}<=poseforge_core::MAX_CURVE_POINTS),
+             ("Продлить конец",C::Extend,Icon::Extrude,!c.closed && (point==0 || point+1==n) && n+if cubic{3}else{1}<=poseforge_core::MAX_CURVE_POINTS),
+@@ -288,6 +289,9 @@
          }
          let list_y = 337.+extra;
          self.draw_point_cards(u,x,list_y,w,owner,c);
@@ -1037,7 +1047,30 @@ diff --git a/crates/app/src/light_shape_controls.rs b/crates/app/src/light_shape
 diff --git a/crates/app/src/mesh_tools_controls.rs b/crates/app/src/mesh_tools_controls.rs
 --- a/crates/app/src/mesh_tools_controls.rs
 +++ b/crates/app/src/mesh_tools_controls.rs
-@@ -327,7 +327,7 @@
+@@ -2,11 +2,14 @@
+ use super::*;
+ use crate::ui::{NormalAction as N, ShapeAction as S};
+ use poseforge_core::{MeshEdit, NormalEdit, ShapeEdit};
++const NORMAL_ARROW_LIMIT: usize = 2048;
++
+ pub(super) struct MeshToolsState {
+     pub(super) alignment_mode: u8,
+     angle: f32,
+     weighted: bool,
+     show: bool,
++    normal_vertices: std::cell::RefCell<Option<(u64, usize, Vec<usize>)>>,
+     display: u8,
+     xray: bool,
+     length: f32,
+@@ -26,6 +29,7 @@
+             angle: 60.,
+             weighted: true,
+             show: false,
++            normal_vertices: Default::default(),
+             display: 0,
+             xray: false,
+             length: 0.12,
+@@ -327,7 +331,7 @@
              .selected
              .is_some_and(|id| self.editor.editable_mesh(id).is_ok())
          {
@@ -1046,7 +1079,7 @@ diff --git a/crates/app/src/mesh_tools_controls.rs b/crates/app/src/mesh_tools_c
          } else {
              234.
          }
-@@ -410,40 +410,46 @@
+@@ -410,40 +414,46 @@
              false,
          );
  
@@ -1099,7 +1132,102 @@ diff --git a/crates/app/src/mesh_tools_controls.rs b/crates/app/src/mesh_tools_c
      }
      pub(super) fn draw_deform_amount(
          &self,
-@@ -646,9 +652,21 @@
+@@ -518,21 +528,17 @@
+         }
+     }
+     pub(super) fn draw_normal_directions(&self, u: &mut Ui) {
+-        if self.surface.tab != 10 || !self.mesh_tools.show || self.has_modal() {
+-            return;
+-        }
+-        let Some(id) = self.editor.selected else {
+-            return;
+-        };
+-        let Ok(mesh) = self.editor.editable_mesh(id) else {
+-            return;
+-        };
+-        let Ok(eval) = self.evaluated_interactive() else {
+-            return;
+-        };
+-        let model = eval.global[&id];
++        let view_menu = matches!(self.menu, Some(crate::chrome::Menu::View | crate::chrome::Menu::Normals));
++        if !self.mesh_tools.show || (self.has_modal() && !view_menu) { return; }
++        let Some(id) = self.editor.selected else { return; };
++        if !self.editor.project.node_visible(id, false) || !self.in_isolation(id) { return; }
++        let Ok(mesh) = self.editor.editable_mesh(id) else { return; };
++        let Ok(eval) = self.editor.evaluated_base() else { return; };
++        let Some(&model) = eval.global.get(&id) else { return; };
+         let normal = model.inverse().transpose();
+-        let scope = self.normal_scope(id);
++        let scoped = self.authoring.editing == Some(id) && (!self.authoring.vertices.is_empty()
++            || !self.authoring.edges.is_empty() || !self.authoring.faces.is_empty());
++        let scope = scoped.then(|| self.normal_scope(id));
+         let mut view = self.view();
+         // View projects to physical pixels; Ui applies DPI once when drawing.
+         view.viewport = view.viewport.map(|v| v / self.scale);
+@@ -569,22 +575,35 @@
+             }
+         };
+         if self.mesh_tools.display == 0 {
+-            let vertices: BTreeSet<_> = scope
+-                .iter()
+-                .flat_map(|f| mesh.face_vertices(*f).unwrap().iter().copied())
+-                .collect();
+-            for &index in vertices
+-                .iter()
+-                .step_by(vertices.len().div_ceil(2048).max(1))
+-            {
+-                let v = &mesh.vertices[index as usize];
+-                draw(
+-                    model.transform_point3(Vec3::from_array(v.position)),
+-                    normal.transform_vector3(Vec3::from_array(v.normal)),
+-                );
++            let mut draw_vertex = |index: usize| {
++                let v = &mesh.vertices[index];
++                draw(model.transform_point3(Vec3::from_array(v.position)),
++                    normal.transform_vector3(Vec3::from_array(v.normal)));
++            };
++            if let Some(faces) = scope {
++                let vertices: BTreeSet<_> = faces.iter()
++                    .flat_map(|&f| mesh.face_vertices(f).unwrap().iter().copied()).collect();
++                for &index in vertices.iter().step_by(vertices.len().div_ceil(NORMAL_ARROW_LIMIT).max(1)) {
++                    draw_vertex(index as usize);
++                }
++            } else {
++                // Topology revisions survive viewport redraws and vertex position edits.
++                let revision = mesh.indices.revision();
++                let count = mesh.vertices.len();
++                let mut cache = self.mesh_tools.normal_vertices.borrow_mut();
++                if cache.as_ref().is_none_or(|(r, n, _)| (*r, *n) != (revision, count)) {
++                    let mut used = vec![false; count];
++                    for &index in &mesh.indices {
++                        if let Some(on_face) = used.get_mut(index as usize) { *on_face = true; }
++                    }
++                    let step = used.iter().filter(|&&on_face| on_face).count().div_ceil(NORMAL_ARROW_LIMIT).max(1);
++                    let sample = used.into_iter().enumerate().filter_map(|(i, on_face)| on_face.then_some(i)).step_by(step).collect();
++                    *cache = Some((revision, count, sample));
++                }
++                for &index in &cache.as_ref().unwrap().2 { draw_vertex(index); }
+             }
+         } else {
+-            for &face in scope.iter().step_by(scope.len().div_ceil(2048).max(1)) {
++            let mut draw_face = |face: usize| {
+                 let indices = mesh.face_vertices(face).unwrap();
+                 let position = |i: u32| {
+                     model.transform_point3(Vec3::from_array(mesh.vertices[i as usize].position))
+@@ -599,6 +618,12 @@
+                     direction += (a - origin).cross(b - origin);
+                 }
+                 draw(origin + center / indices.len() as f32, direction);
++            };
++            if let Some(faces) = scope {
++                for &face in faces.iter().step_by(faces.len().div_ceil(NORMAL_ARROW_LIMIT).max(1)) { draw_face(face); }
++            } else {
++                let count = mesh.face_count();
++                for face in (0..count).step_by(count.div_ceil(NORMAL_ARROW_LIMIT).max(1)) { draw_face(face); }
+             }
+         }
+         clip_scrolled(u, start, vp, 0.);
+@@ -646,9 +671,27 @@
          )));
          assert_eq!(a.surface.tab, 10);
          let panel = a.build_ui();
@@ -1119,6 +1247,12 @@ diff --git a/crates/app/src/mesh_tools_controls.rs b/crates/app/src/mesh_tools_c
 +        a.action(Action::Normal(N::Show));
 +        assert_eq!(a.menu, Some(crate::chrome::Menu::Normals));
 +        assert!(a.mesh_tools.show);
++        a.set_properties_tab(0);
++        a.preferences.right_panel = false;
++        let mut overlays = Ui::new(1.);
++        a.draw_normal_directions(&mut overlays);
++        assert!(overlays.rects.iter().any(|r| r.segment.is_some()));
++        a.preferences.right_panel = true;
 +        assert_eq!(a.editor.undo_len(), history);
 +        a.action(Action::DismissMenu);
          assert!(!panel.hits.iter().any(|h| matches!(h.action,

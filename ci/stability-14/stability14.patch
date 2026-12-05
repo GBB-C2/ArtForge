@@ -672,21 +672,21 @@ diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_contr
      pub(super) folder_view: Option<(u64, bool, u64)>,
      marked: BTreeSet<(u64,u64)>,
      anchor: Option<(u64,u64)>,
-@@ -110,13 +111,6 @@
-     loose_points: std::cell::RefCell<Option<(u64,usize,Vec<usize>)>>,
-     pub(super) surfaces: super::surface_edit_preview::Preview,
-     pub(super) grips: super::modifier_grips::Cache,
--}
--
--impl State {
+@@ -113,9 +114,10 @@
+ }
+ 
+ impl State {
 -    pub(super) fn restrict_marked(&mut self, owner: u64, visible: &BTreeSet<u64>) {
 -        self.marked.retain(|(n,id)| *n != owner || visible.contains(id));
 -        if self.selected.is_some_and(|(n,id)| n == owner && !visible.contains(&id)) { self.selected=None; self.anchor=None; }
--    }
++    pub(super) fn clear_selection(&mut self) {
++        self.selected=None;
++        self.marked.clear();
++        self.anchor=None;
+     }
  }
  
- impl App {
-@@ -923,34 +917,40 @@
+@@ -923,34 +925,40 @@
          card_height(modifier, self.procedural.expanded.contains(&(owner,modifier.id))) + CARD_GAP
      }
  
@@ -743,7 +743,7 @@ diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_contr
          }
      }
  
-@@ -962,11 +962,11 @@
+@@ -962,11 +970,11 @@
              return 219. + 76. * count as f32;
          }
          let curve_selector=if let Some((id,c))=self.selected_curve().filter(|(id,_)|self.modifier_context_owner()==Some(*id)) {
@@ -757,7 +757,7 @@ diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_contr
          top + 48. + self.modifier_page_height() + 104.
      }
      pub(super) fn draw_modifier_panel(&self, u: &mut Ui, x: f32, w: f32) {
-@@ -1020,7 +1020,7 @@
+@@ -1020,7 +1028,7 @@
              false,
          );
          y += 40.;
@@ -766,7 +766,7 @@ diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_contr
              u.fitted_label(
                  [x, y, w, 20.],
                  "Доступны Scatter, цепи и симбиот",
-@@ -1029,13 +1029,12 @@
+@@ -1029,13 +1037,12 @@
              );
              return;
          }
@@ -781,7 +781,7 @@ diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_contr
          u.surface([x,top,w,page+48.+38.],p.bg);
          self.draw_stack_toolbar(u,x,top,w,node.id,false);
          let top = top+32.;
-@@ -1044,10 +1043,18 @@
+@@ -1044,10 +1051,18 @@
          let left = x+8.;
          let width = w-if maximum>0. { 30. } else { 16. };
          let mut found = false;
@@ -818,7 +818,7 @@ diff --git a/crates/app/src/modifier_controls_tests.rs b/crates/app/src/modifier
      a.select_modifier_group(1,&[first,second,third]);
      a.apply_field_value(Action::ModifierSearch,"Зеркало").unwrap();
 -    let apply = Action::ApplyStackSelection(1,false);
-+    a.procedural.marked.clear(); a.procedural.selected=None;
++    a.procedural.clear_selection();
 +    a.toggle_stack_folder(1,false,id);
 +    let apply = Action::ApplyModifierStack(1,false);
      a.ui = a.build_ui(); assert!(a.ui.action_point(&apply).is_some());
@@ -840,10 +840,10 @@ diff --git a/crates/app/src/modifier_controls_tests.rs b/crates/app/src/modifier
 +    let mut a=app();
 +    let first=add(&mut a,K::Mirror);
 +    let second=add(&mut a,K::Array);
-+    a.procedural.expanded.clear();
++    for id in [first,second] {a.modifier_action(M::Expand(1,id));}
 +    a.write_stack_folder(1,false,None,Some("A")).unwrap();
 +    let f=a.stack_folder(1,false).unwrap();
-+    a.procedural.selected=None; a.procedural.marked.clear();
++    a.procedural.clear_selection();
 +    a.write_stack_folder(1,false,None,Some("B")).unwrap();
 +    let g=a.stack_folder(1,false).unwrap();
 +    let locate=|a:&mut App,action:Action,rel:f32|{
@@ -875,7 +875,7 @@ diff --git a/crates/app/src/modifier_controls_tests.rs b/crates/app/src/modifier
 +    let result=a.stack_tree(1,false).unwrap();
 +    assert_eq!(result.roots,vec![Item::Folder(g),Item::Folder(f),Item::Row(first)]);
 +    assert_eq!(result.flat(),vec![(second,Some(f)),(first,None)]);
-+    assert!(a.procedural.expanded.is_empty());
++    assert!(a.modifier_disclosures(1,&BTreeSet::from([first,second])).iter().all(|(_,open)| !open));
 +    let start=locate(&mut a,folder(f),0.5);
 +    let end=locate(&mut a,Action::ModifierDrop(1,first),0.8);
 +    a.mouse_move(start);a.mouse_down(MouseButton::Left);a.mouse_move(end);a.mouse_up(MouseButton::Left);
@@ -917,7 +917,7 @@ diff --git a/crates/app/src/modifier_controls_tests.rs b/crates/app/src/modifier
 +#[test]
 +fn cross_mesh_drop_uses_the_destination_folder_and_restores_both_objects_on_undo() {
 +    let mut a=app();
-+    let row=add(&mut a,K::Mirror);a.procedural.expanded.clear();
++    let row=add(&mut a,K::Mirror);a.modifier_action(M::Expand(1,row));
 +    a.action(Action::Select(2));a.set_properties_tab(8);
 +    let anchor=add(&mut a,K::Array);
 +    a.write_stack_folder(2,false,None,Some("Копии")).unwrap();let folder=a.stack_folder(2,false).unwrap();
@@ -1217,7 +1217,7 @@ diff --git a/crates/app/src/modifier_folders.rs b/crates/app/src/modifier_folder
 +        if !self.stack_context(owner,curve) || !self.resolve_input(){return;}
 +        self.procedural.folder_view=Some((owner,curve,folder));
 +        if curve { self.curves.active_curve_modifier=None; }
-+        else { self.procedural.selected=None; self.procedural.marked.clear(); self.procedural.anchor=None; }
++        else { self.procedural.clear_selection(); }
 +        self.drag=Some(Drag::StackFolder{owner,curve,folder,start:self.mouse,history:self.editor.undo_len()});
 +        self.drag_button=Some(MouseButton::Left); self.redraw();
 +    }

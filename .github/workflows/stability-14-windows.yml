@@ -147,6 +147,8 @@ jobs:
         shell: pwsh
         run: |
           Set-Location -LiteralPath $env:ARTWORK_ROOT
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p artforge --bin 3d-artwork --no-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $failures = @()
           foreach ($suite in @('program_settings::tests::panel_tracks_follow', 'viewport33_tests::', 'workspace42_tests::', 'curve_binding_tests::', 'modifier_controls_tests::', 'camera_effect_controls::tests::', 'localization::', 'animation_overlay::tests::', 'animation_interaction_tests::', 'material_interaction_tests::node_parameter_sliders', 'material_interaction_tests::pbr_output_edits', 'runtime_polish_tests::', 'workspace26_tests::layer', 'workspace40_tests::property_rail', 'properties_tests::', 'mesh_tools_controls::tests::normal', 'light_interaction_tests::spotlight_grips_are', 'advanced_workflow_tests::modifier_preview', 'animation_graph::tests::')) {
             cargo test --release --locked --target x86_64-pc-windows-msvc -p artforge --bin 3d-artwork $suite -- --test-threads=1

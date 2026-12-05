@@ -1,0 +1,1548 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,4 +1,10 @@
+ # 3D Artwork — изменения
++
++## 0.48.3 Stability 15
++
++- Для текста доступны все 13 модификаторов. В стеке надписи можно менять порядок эффектов и редактировать буквы. На кривой модификаторы используют форму букв в текущем кадре. Начальный шаг линейного массива учитывает ширину надписи.
++- В UV-редакторе можно выбирать и копировать карты UV0–UV7, выравнивать и зеркально отражать выделение по U или V, задавать отступ при развёртке и упаковке островов.
++- Расчёт растяжения включается по запросу. При развёртке редактор обходит рёбра каждого острова отдельно.
+ 
+ ## 0.48.3 Stability 14
+ 
+diff --git a/START_HERE_RU.md b/START_HERE_RU.md
+--- a/START_HERE_RU.md
++++ b/START_HERE_RU.md
+@@ -1,4 +1,8 @@
+ # Начало работы
++
++**Текст.** Выберите надпись и откройте «Модификаторы». К тексту можно добавить зеркало, массив, подразделение, толщину, фаску, скручивание, сужение, изгиб и волну. Вы можете менять строку, шрифт и параметры, пока стек открыт для редактирования. Если текст идёт по кривой, основой служит форма букв в текущем кадре. Применение включённого геометрического модификатора превращает надпись в меш. Ctrl+Z восстанавливает редактируемый текст и стек.
++
++**UV-карты.** Выберите меш, откройте редактор UV и выберите карту в правой панели. «Копия карты» создаёт следующую карту с теми же координатами. Выделите вершины или острова и нажмите «Выровнять U», «Выровнять V», «Отразить U» или «Отразить V». Поле «Отступ островов, %» задаёт зазор при развёртке и упаковке в процентах от стороны UV-квадрата. Значение 2 означает зазор 2 %. Координаты меняются только в выбранной карте. Пометки швов общие для всех карт меша.
+ 
+ **Модификаторы.** Галочка над списком применяет весь стек объекта, включая свёрнутые папки и строки, скрытые поиском. Галочка на карточке действует на выбранные строки меша или на часть стека кривой до этой карточки. Стрелки сверху отменяют и повторяют правку. Значок папки открывает меню создания папки. Перетащите папку за название или за точки, чтобы переставить её вместе с содержимым. Бросьте модификатор в середину заголовка папки, чтобы поместить его внутрь. У верхнего или нижнего края заголовка он попадёт в корень списка. Стрелка слева сворачивает содержимое.
+ 
+diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
+--- a/crates/app/src/app.rs
++++ b/crates/app/src/app.rs
+@@ -576,7 +576,7 @@
+     ModifierRowsReady(Box<poseforge_core::PreparedProjectEdit>,u64,BTreeSet<u64>),
+     LibrarySceneReady(Box<poseforge_core::PreparedProjectEdit>, Vec<u64>, String),
+     FluidCacheReady(Option<fluid_cache::FluidCache>, u64),
+-    UvReady(Box<Project>, Box<Project>),
++    UvReady(Box<Project>, Box<Project>,u64,usize),
+     MeshToolReady(Box<Project>, Box<Project>, u64, Option<BTreeSet<usize>>),
+     PhysicsBaked(Box<Project>, Box<Project>),
+     FluidAttached(Box<Project>, Box<Project>, u64, Box<fluid_domains::PreparedDomain>),
+@@ -2403,7 +2403,7 @@
+                         self.mesh_tool_finished(id, faces);
+                     }
+                 }
+-                JobMessage::UvReady(before, after) => {
++                JobMessage::UvReady(before,after,owner,layer) => {
+                     self.job = None;
+                     if self.editor.project != *before {
+                         self.status =
+@@ -2412,7 +2412,7 @@
+                     }
+                     let result = self.editor.transact("Развёртка UV", |p| *p = *after);
+                     if self.result(result).is_some() {
+-                        self.uv.selected.clear();
++                        if self.uv.node==Some(owner) && self.uv.layer==layer {self.clear_uv_components();}
+                         self.invalidate_geometry();
+                         self.update_dirty();
+                         self.status = "UV · готово".into();
+diff --git a/crates/app/src/locale/english.rs b/crates/app/src/locale/english.rs
+--- a/crates/app/src/locale/english.rs
++++ b/crates/app/src/locale/english.rs
+@@ -1,5 +1,21 @@
+ //! English workspace text. Numbered slots preserve dynamic values and their order.
+ pub(super) static LABELS: &[(&str, &str)] = &[
++    ("UV-карта недоступна", "This UV map is unavailable"),
++    ("UV-карты", "UV maps"),
++    ("Выберите UV для преобразования", "Select UVs to transform"),
++    ("Выровнять U", "Align U"),
++    ("Выровнять V", "Align V"),
++    ("Выровнять выбранные UV по общей координате", "Align selected UVs to a common coordinate"),
++    ("Зазор между островами в процентах от UV-квадрата", "Island spacing as a percentage of the UV tile"),
++    ("Копия карты", "Duplicate map"),
++    ("Неверное число вершин морфа", "Invalid morph target vertex count"),
++    ("Отразить U", "Mirror U"),
++    ("Отразить V", "Mirror V"),
++    ("Отразить выбранные UV относительно их центра", "Mirror selected UVs around their center"),
++    ("Отступ островов, %", "Island margin, %"),
++    ("Поддерживается до восьми UV-развёрток", "Up to eight UV maps are supported"),
++    ("Применение геометрии преобразует текст в меш", "Applying geometry converts text to a mesh"),
++    ("Скопировать активную UV-карту", "Duplicate the active UV map"),
+     ("Красный", "Red"),
+     ("Метки времени", "Time markers"),
+     ("Ручки Безье", "Bézier handles"),
+diff --git a/crates/app/src/locale/translations.rs b/crates/app/src/locale/translations.rs
+--- a/crates/app/src/locale/translations.rs
++++ b/crates/app/src/locale/translations.rs
+@@ -1,6 +1,22 @@
+ //! Offline UI catalog keyed by the shared English message. Columns are de, ko, ja and zh-Hans.
+ #[rustfmt::skip]
+ pub(super) static TEXT: &[(&str, [&str; 4])] = &[
++    ("This UV map is unavailable", ["Diese UV-Karte ist nicht verfügbar", "이 UV 맵을 사용할 수 없습니다", "このUVマップは使用できません", "此 UV 贴图不可用"]),
++    ("UV maps", ["UV-Karten", "UV 맵", "UVマップ", "UV 贴图"]),
++    ("Select UVs to transform", ["UV-Punkte zum Transformieren auswählen", "변환할 UV를 선택하세요", "変形するUVを選択してください", "请选择要变换的 UV"]),
++    ("Align U", ["U ausrichten", "U 정렬", "Uを整列", "对齐 U"]),
++    ("Align V", ["V ausrichten", "V 정렬", "Vを整列", "对齐 V"]),
++    ("Align selected UVs to a common coordinate", ["Ausgewählte UV-Punkte auf eine gemeinsame Koordinate ausrichten", "선택한 UV를 같은 좌표에 정렬", "選択したUVを同じ座標に揃える", "将所选 UV 对齐到同一坐标"]),
++    ("Island spacing as a percentage of the UV tile", ["Inselabstand in Prozent der UV-Kachelgröße", "UV 타일 크기 대비 아일랜드 간격(%)", "UVタイルの大きさに対するアイランド間隔（%）", "岛间距占 UV 图块边长的百分比"]),
++    ("Duplicate map", ["Karte duplizieren", "맵 복제", "マップを複製", "复制贴图"]),
++    ("Invalid morph target vertex count", ["Ungültige Vertexanzahl im Morph-Ziel", "모프 타깃의 버텍스 수가 잘못되었습니다", "モーフターゲットの頂点数が無効です", "变形目标的顶点数无效"]),
++    ("Mirror U", ["U spiegeln", "U 반전", "Uを反転", "镜像 U"]),
++    ("Mirror V", ["V spiegeln", "V 반전", "Vを反転", "镜像 V"]),
++    ("Mirror selected UVs around their center", ["Ausgewählte UV-Punkte um ihre Mitte spiegeln", "선택한 UV를 중심 기준으로 반전", "選択したUVをその中心で反転する", "围绕所选 UV 的中心进行镜像"]),
++    ("Island margin, %", ["Inselabstand, %", "아일랜드 간격, %", "アイランドの余白（%）", "岛间距（%）"]),
++    ("Up to eight UV maps are supported", ["Bis zu acht UV-Karten werden unterstützt", "UV 맵은 최대 8개까지 지원됩니다", "UVマップは8個まで使用できます", "最多支持八套 UV 贴图"]),
++    ("Applying geometry converts text to a mesh", ["Beim Anwenden der Geometrie wird Text in ein Mesh umgewandelt", "지오메트리를 적용하면 텍스트가 메시로 변환됩니다", "ジオメトリを適用するとテキストがメッシュに変換されます", "应用几何修改器会将文本转换为网格"]),
++    ("Duplicate the active UV map", ["Aktive UV-Karte duplizieren", "활성 UV 맵 복제", "アクティブなUVマップを複製", "复制当前 UV 贴图"]),
+     ("Red", ["Rot", "빨강", "赤", "红色"]),
+     ("Time markers", ["Zeitmarken", "시간 표시", "時刻マーカー", "时间标记"]),
+     ("Bézier handles", ["Bézier-Griffe", "베지어 핸들", "ベジェハンドル", "贝塞尔控制柄"]),
+diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_controls.rs
+--- a/crates/app/src/modifier_controls.rs
++++ b/crates/app/src/modifier_controls.rs
+@@ -233,7 +233,7 @@
+         &self,
+     ) -> Result<EvaluatedScene, poseforge_core::CoreError> {
+         let mut eval = self.editor.evaluated_base()?;
+-        let stacks = self.editor.project.prepare_enabled_modifiers(&eval.global, |_| true);
++        let stacks = self.editor.project.prepare_stacks_with_sources(&eval.global,Some(&eval.text_meshes), |_| true);
+         for (id, input) in stacks {
+             let Ok(input) = input else { continue };
+             let ready = self
+@@ -244,7 +244,8 @@
+                 .map(|(_, m)| m.clone())
+                 .or_else(|| input.cached())
+                 .or_else(|| {
+-                    if self.authoring.editing != Some(id) {return None;}
++                    let animated_text = self.editor.playing && eval.text_meshes.contains_key(&id);
++                    if self.authoring.editing != Some(id) && !animated_text {return None;}
+                     if input.cheap_edit_preview() {
+                         return Some(input.evaluate(&AtomicBool::new(false)).map_err(|e|e.to_string()));
+                     }
+@@ -266,12 +267,15 @@
+         let Ok(eval) = self.editor.evaluated_base() else {
+             return;
+         };
+-        let inputs: Vec<_> = self.editor.project.prepare_enabled_modifiers(&eval.global, |_| true).filter_map(|(id, input)| Some((id, input.ok()?))).collect();
++        let inputs: Vec<_> = self.editor.project.prepare_stacks_with_sources(&eval.global,Some(&eval.text_meshes), |_| true).filter_map(|(id, input)| Some((id, input.ok()?))).collect();
+         let keys: std::collections::HashMap<_, _> = inputs.iter()
+             .map(|(id, input)| (*id, input.key.clone())).collect();
+         let editing=self.authoring.editing;
+-        let current = |id:&u64, key:&ModifierKey| keys.get(id).is_some_and(|new|
+-            new == key || editing == Some(*id) && key.same_stack_on_mesh(new));
++        let playing = self.editor.playing;
++        let current = |id:&u64, key:&ModifierKey| keys.get(id).is_some_and(|new| {
++            let changing_input = editing == Some(*id) || playing && eval.text_meshes.contains_key(id);
++            new == key || changing_input && key.same_stack_on_mesh(new)
++        });
+         self.procedural.ready.retain(|id, (key, result)| current(id,key) && (result.is_ok() || keys.get(id)==Some(key)));
+         if let Some(worker) = &self.procedural.worker {
+             if !worker.keys.iter().all(|(id,key)|current(id,key)) {
+@@ -580,7 +584,7 @@
+                 let Ok(eval) = self.editor.evaluated_base() else {
+                     return;
+                 };
+-                let Ok(input) = self.editor.project.prepare_modifiers(node, &eval.global) else {
++                let Ok(input) = self.editor.project.prepare_sampled_modifiers(node, &eval) else {
+                     return;
+                 };
+                 let key = input.key.clone();
+@@ -1325,6 +1329,8 @@
+             error.as_str()
+         } else if self.procedural.worker.is_some() {
+             "Расчёт геометрии…"
++        } else if node.text.is_some() && node.modifiers.iter().any(MeshModifier::changes_base) {
++            "Применение геометрии преобразует текст в меш"
+         } else {
+             "Исходная геометрия сохранена"
+         };
+diff --git a/crates/app/src/modifier_grips.rs b/crates/app/src/modifier_grips.rs
+--- a/crates/app/src/modifier_grips.rs
++++ b/crates/app/src/modifier_grips.rs
+@@ -148,6 +148,8 @@
+             let Some((mesh,pivot))=self.renderer.as_ref().and_then(|r|r.folder_modifier_input(owner)) else {self.procedural.grips=Cache::default();return;};
+             scene.global.insert(owner,Mat4::from_translation(pivot));
+             project.prepare_folder_modifier_prefix(owner,row,&mesh,&scene.global)
++        } else if let Some(mesh)=scene.text_meshes.get(&owner) {
++            project.prepare_folder_modifier_prefix(owner,row,mesh,&scene.global)
+         } else {project.prepare_modifier_prefix(owner,row,&scene.global)};
+         let Ok(prepared)=prepared else {
+             self.procedural.grips = Cache::default();
+diff --git a/crates/app/src/ui.rs b/crates/app/src/ui.rs
+--- a/crates/app/src/ui.rs
++++ b/crates/app/src/ui.rs
+@@ -582,6 +582,11 @@
+ }
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ pub enum UvAction {
++    Layer(u8),
++    DuplicateLayer,
++    PackMargin,
++    Align(poseforge_core::UvAxis),
++    Mirror(poseforge_core::UvAxis),
+     Open,
+     Close,
+     Backdrop,
+@@ -1138,7 +1143,7 @@
+         if matches!(self, Self::Normal(NormalAction::Field(_))) {
+             return true;
+         }
+-        if matches!(self, Self::Uv(UvAction::Number(_) | UvAction::PanelNumber(_))) {
++        if matches!(self, Self::Uv(UvAction::Number(_) | UvAction::PanelNumber(_) | UvAction::PackMargin)) {
+             return true;
+         }
+         if matches!(self, Self::Primitive(PrimitiveAction::Field(_))) {
+@@ -1246,6 +1251,10 @@
+             Self::Uv(UvAction::Tool(0)) => Some("Сдвиг UV · G"),
+             Self::Uv(UvAction::Tool(1)) => Some("Поворот UV · R"),
+             Self::Uv(UvAction::Tool(_)) => Some("Масштаб UV · S"),
++            Self::Uv(UvAction::DuplicateLayer) => Some("Скопировать активную UV-карту"),
++            Self::Uv(UvAction::PackMargin) => Some("Зазор между островами в процентах от UV-квадрата"),
++            Self::Uv(UvAction::Align(_)) => Some("Выровнять выбранные UV по общей координате"),
++            Self::Uv(UvAction::Mirror(_)) => Some("Отразить выбранные UV относительно их центра"),
+             Self::Uv(UvAction::Frame) => Some("Вписать UV в левую область · F"),
+             Self::Uv(UvAction::Stretch) => Some("Показать растяжение UV"),
+             Self::Rig(RigAction::Endpoint(_)) => Some("Переместить кисть или стопу с IK · Esc — отменить"),
+diff --git a/crates/app/src/uv_editor.rs b/crates/app/src/uv_editor.rs
+--- a/crates/app/src/uv_editor.rs
++++ b/crates/app/src/uv_editor.rs
+@@ -2,13 +2,17 @@
+ use super::*;
+ use crate::ui::UvAction as U;
+ use glam::Vec2;
+-use poseforge_core::{Mesh, MeshConnectivity, MeshEdit, UvEdit};
++use poseforge_core::{Mesh, MeshConnectivity, MeshEdit, UvAxis, UvEdit};
++use std::sync::OnceLock;
+ 
+ pub(super) struct UvState {
+     pub open: bool,
+     return_panel: Option<(bool, u8)>,
+     source_selection: BTreeSet<usize>,
+     pub node: Option<u64>,
++    pub(super) layer:usize,
++    layer_count:std::cell::Cell<(u64,usize)>,
++    margin:f32,
+     mode: u8,
+     tool: u8,
+     pub selected: BTreeSet<usize>,
+@@ -25,6 +29,7 @@
+             return_panel: None,
+             source_selection: BTreeSet::new(),
+             node: None,
++            layer:0, layer_count:std::cell::Cell::new((0,0)), margin:0.02,
+             mode: 2,
+             tool: 0,
+             selected: BTreeSet::new(),
+@@ -38,15 +43,17 @@
+ }
+ struct UvCache {
+     key: (u64, u64, u64, u64),
++    layer:usize,
+     graph: MeshConnectivity,
+-    islands: Vec<Vec<usize>>,
+-    stretch: Vec<f32>,
++    islands: OnceLock<Vec<Vec<usize>>>,
++    stretch: OnceLock<Vec<f32>>,
+     seams: BTreeSet<(usize, usize)>,
+     raw_seams: Vec<[u32; 2]>,
+ }
+ #[derive(Clone)]
+ pub(super) struct UvDrag {
+     node: u64,
++    layer:usize,
+     original: Mesh,
+     selected: BTreeSet<usize>,
+     start: Vec2,
+@@ -60,10 +67,10 @@
+     start: Vec2,
+     pub original: Vec2,
+ }
+-fn uv_key(mesh: &Mesh, i: usize) -> ([i64; 3], [i64; 2]) {
++fn uv_key(mesh: &Mesh, i: usize, layer:usize) -> ([i64; 3], [i64; 2]) {
+     (
+         poseforge_core::position_key(mesh.vertices[i].position),
+-        mesh.vertices[i].uv.map(|x| (x as f64 * 1e7).round() as i64),
++        mesh.vertices[i].tex_coord(layer).map(|x| (x as f64 * 1e7).round() as i64),
+     )
+ }
+ fn polygon_contains(points: &[Vec2], p: Vec2) -> bool {
+@@ -81,6 +88,7 @@
+ pub(super) fn prepare(
+     project: &Project,
+     node: u64,
++    layer:usize,
+     edit: UvEdit,
+     cancel: &AtomicBool,
+ ) -> Result<Project, String> {
+@@ -89,7 +97,7 @@
+         .editable_mesh(node)
+         .map_err(|e| e.to_string())?
+         .clone();
+-    poseforge_core::edit_uv(&mut mesh, edit, cancel).map_err(|e| e.to_string())?;
++    poseforge_core::edit_uv_layer(&mut mesh,layer,edit,cancel).map_err(|e| e.to_string())?;
+     if cancel.load(Ordering::Relaxed) {
+         return Err("UV: расчёт отменён".into());
+     }
+@@ -130,45 +138,80 @@
+ 
+     pub(super) fn clear_uv_selection(&mut self) {
+         self.uv.node = None;
++        self.clear_uv_components();
++    }
++
++    pub(super) fn clear_uv_components(&mut self) {
+         self.uv.selected.clear();
+         self.uv.edges.clear();
+         self.uv.source_selection.clear();
+     }
+ 
+-    pub(super) fn draw_uv_properties(&self, u: &mut Ui, rx: f32, rw: f32) {
+-        let x = rx + 16.; let w = rw - 32.; let gap = 6.; let third = (w - gap * 2.) / 3.;
+-        let ready = self.uv.node.is_some() && self.job.is_none() && !self.editor.playing;
+-        let button = |u: &mut Ui, rect, label: &str, action, active| {
+-            if ready { u.button(rect, label, action, active); } else { u.disabled_button(rect, label); }
++    pub(super) fn draw_uv_properties(&self,u:&mut Ui,rx:f32,rw:f32) {
++        let x=rx+16.;
++        let w=rw-32.;
++        let gap=6.;
++        let half=(w-gap)*0.5;
++        let third=(w-2.*gap)/3.;
++        let count=self.uv.node.and_then(|id|self.editor.editable_mesh(id).ok()).map_or(0,|mesh|self.uv_layer_count(mesh));
++        let ready=count>0 && self.job.is_none() && !self.editor.playing;
++        let selected=ready && !self.uv.selected.is_empty();
++        let button=|u:&mut Ui,r,label:&str,action:U,active,enabled|{
++            if enabled {u.button(r,label,Action::Uv(action),active);}else{u.disabled_button(r,label);}
+         };
+-        for (i, label) in ["Вершины", "Рёбра", "Острова"].into_iter().enumerate() {
+-            button(u, [x + i as f32 * (third + gap), 184., third, 30.], label,
+-                Action::Uv(U::Mode(i as u8)), self.uv.mode == i as u8);
+-        }
+-        for (i, (label, action, active)) in [
+-            ("Выделить всё", U::All, false), ("Вписать UV", U::Frame, false),
+-            ("Растяжение UV", U::Stretch, self.uv.stretch)].into_iter().enumerate() {
+-            button(u, [x, 230. + i as f32 * 38., w, 30.], label, Action::Uv(action), active);
+-        }
+-        for (i, label) in ["Сдвиг", "Поворот", "Масштаб"].into_iter().enumerate() {
+-            button(u, [x + i as f32 * (third + gap), 376., third, 30.], label,
+-                Action::Uv(U::Tool(i as u8)), self.uv.tool == i as u8);
+-        }
+-        let half = (w - gap) / 2.;
+-        for (i, label) in ["Сдвиг U", "Сдвиг V", "Угол, °", "Масштаб"].into_iter().enumerate() {
+-            let rect = [x + (i % 2) as f32 * (half + gap), 438. + (i / 2) as f32 * 64., half, 30.];
+-            u.label(rect[0], rect[1] - 18., label, 11., u.palette().muted);
+-            if ready && !self.uv.selected.is_empty() {
+-                u.field(rect, if i == 3 { "1" } else { "0" }, Action::Uv(U::PanelNumber(i as u8)));
+-            } else { u.disabled_button(rect, "—"); }
+-        }
+-        for (i, (label, action)) in [("Отметить шов", U::Seams(true)), ("Снять шов", U::Seams(false)),
+-            ("Развернуть по швам", U::Unwrap), ("Упаковать острова", U::Pack)].into_iter().enumerate() {
+-            button(u, [x, 584. + i as f32 * 40., w, 30.], label, Action::Uv(action), false);
+-        }
+-        u.fitted_label([x, 754., w, 18.], if ready { "Точные значения применяются к выделенным UV" }
+-            else { "Выберите меш для редактирования UV" }, 10., u.palette().muted);
+-    }
++        let mut y=182.;
++        u.fitted_label([x,y+5.,half,19.],"UV-карты",12.,u.palette().text);
++        button(u,[x+half+gap,y,half,27.],"Копия карты",U::DuplicateLayer,false,ready && count<poseforge_core::UV_SET_COUNT);
++        y+=34.;
++        if count>0 {
++            let columns=count.min(4);
++            let width=(w-(columns-1) as f32*gap)/columns as f32;
++            for i in 0..count {
++                let r=[x+(i%columns) as f32*(width+gap),y+(i/columns) as f32*30.,width,25.];
++                button(u,r,&format!("UV{i}"),U::Layer(i as u8),self.uv.layer==i,ready);
++            }
++            y+=count.div_ceil(columns) as f32*30.;
++        }
++        y+=5.;
++        for (i,label) in ["Вершины","Рёбра","Острова"].into_iter().enumerate() {
++            button(u,[x+i as f32*(third+gap),y,third,28.],label,U::Mode(i as u8),self.uv.mode==i as u8,ready);
++        }
++        y+=34.;
++        for (i,(label,action)) in [("Выделить всё",U::All),("Вписать UV",U::Frame)].into_iter().enumerate() {
++            button(u,[x+i as f32*(half+gap),y,half,28.],label,action,false,ready);
++        }
++        y+=34.;
++        button(u,[x,y,w,28.],"Растяжение UV",U::Stretch,self.uv.stretch,ready);
++        y+=38.;
++        for (i,label) in ["Сдвиг","Поворот","Масштаб"].into_iter().enumerate() {
++            button(u,[x+i as f32*(third+gap),y,third,28.],label,U::Tool(i as u8),self.uv.tool==i as u8,ready);
++        }
++        y+=38.;
++        for (i,label) in ["Сдвиг U","Сдвиг V","Угол, °","Масштаб"].into_iter().enumerate() {
++            let left=x+(i%2) as f32*(half+gap);
++            let top=y+(i/2) as f32*52.;
++            u.label(left,top,label,11.,u.palette().muted);
++            let r=[left,top+16.,half,28.];
++            if selected {u.field(r,if i==3 {"1"}else{"0"},Action::Uv(U::PanelNumber(i as u8)));}
++            else {u.disabled_button(r,"—");}
++        }
++        y+=106.;
++        for (i,(label,action)) in [("Выровнять U",U::Align(UvAxis::U)),("Выровнять V",U::Align(UvAxis::V)),
++                                    ("Отразить U",U::Mirror(UvAxis::U)),("Отразить V",U::Mirror(UvAxis::V))].into_iter().enumerate() {
++            button(u,[x+(i%2) as f32*(half+gap),y+(i/2) as f32*34.,half,28.],label,action,false,selected && self.uv.selected.len()>1);
++        }
++        y+=73.;
++        u.fitted_label([x,y+5.,half,20.],"Отступ островов, %",11.,u.palette().muted);
++        let margin=[x+half+gap,y,half,28.];
++        let value=ui::number_caption(f64::from(self.uv.margin*100.));
++        if ready {u.field(margin,&value,Action::Uv(U::PackMargin));}else{u.disabled_button(margin,&value);}
++        y+=35.;
++        for (i,(label,action)) in [("Отметить шов",U::Seams(true)),("Снять шов",U::Seams(false)),
++                                   ("Развернуть по швам",U::Unwrap),("Упаковать острова",U::Pack)].into_iter().enumerate() {
++            button(u,[x+(i%2) as f32*(half+gap),y+(i/2) as f32*34.,half,28.],label,action,false,ready);
++        }
++    }
++
+     pub(super) fn uv_rect(&self) -> [f32; 4] {
+         let width = ((self.navigation_right() - 24.) * 0.48).clamp(240., 640.);
+         [12., 72., width, (self.panel_bottom() - 72.).max(240.)]
+@@ -197,30 +240,20 @@
+         let key = mesh_pick::MeshCache::key(mesh);
+         let mut slot = self.uv.cache.borrow_mut();
+         let dragging = matches!(self.drag, Some(Drag::Uv(_)));
+-        if slot.as_ref().is_none_or(|c| {
+-            (c.key != key
+-                || c.raw_seams.as_slice()
+-                    != mesh
+-                        .topology
+-                        .as_ref()
+-                        .map_or(&[][..], |t| t.uv_seams.as_slice()))
+-                && !dragging
+-        }) {
+-            *slot = Some(Arc::new(UvCache {
+-                key,
+-                graph: MeshConnectivity::new(mesh),
+-                islands: poseforge_core::uv_islands(mesh),
+-                stretch: (0..mesh.face_count())
+-                    .map(|f| poseforge_core::uv_stretch(mesh, f))
+-                    .collect(),
+-                seams: poseforge_core::uv_seams(mesh),
+-                raw_seams: mesh
+-                    .topology
+-                    .as_ref()
+-                    .map_or_else(Vec::new, |t| t.uv_seams.clone()),
+-            }));
++        let seams=mesh.topology.as_ref().map_or(&[][..],|t|t.uv_seams.as_slice());
++        if slot.as_ref().is_none_or(|c|c.layer!=self.uv.layer || (!dragging && (c.key!=key || c.raw_seams.as_slice()!=seams))) {
++            let graph=MeshConnectivity::new(mesh);
++            let canonical_seams=poseforge_core::uv_seams_with_graph(mesh,&graph);
++            *slot=Some(Arc::new(UvCache{key,layer:self.uv.layer,graph,seams:canonical_seams,raw_seams:seams.to_vec(),
++                islands:OnceLock::new(),stretch:OnceLock::new()}));
+         }
+         slot.as_ref().unwrap().clone()
++    }
++    fn uv_layer_count(&self,mesh:&Mesh)->usize {
++        let (revision,count)=self.uv.layer_count.get();
++        if count>0 && revision==mesh.vertices.revision() {return count;}
++        let count=mesh.uv_layer_count();
++        self.uv.layer_count.set((mesh.vertices.revision(),count));count
+     }
+     pub(super) fn uv_prune(&mut self) {
+         if !self.uv.open {
+@@ -242,6 +275,7 @@
+             self.uv = UvState {
+                 open: true,
+                 return_panel: self.uv.return_panel,
++                margin:self.uv.margin,
+                 node,
+                 ..Default::default()
+             };
+@@ -258,6 +292,10 @@
+             .node
+             .and_then(|id| self.editor.editable_mesh(id).ok())
+         {
++            let count=self.uv_layer_count(mesh);
++            if self.uv.layer>=count {
++                self.uv.layer=count-1; self.uv.selected.clear(); self.uv.edges.clear();
++            }
+             self.uv.selected.retain(|&i| i < mesh.vertices.len());
+         }
+         if self.authoring.editing == self.uv.node && self.uv.node.is_some() {
+@@ -296,6 +334,7 @@
+             self.uv = UvState {
+                 open: true,
+                 return_panel: Some((self.preferences.right_panel, self.surface.tab)),
++                margin: self.uv.margin,
+                 node,
+                 ..Default::default()
+             };
+@@ -307,7 +346,6 @@
+                     self.authoring.edges.clear();
+                     self.authoring.faces.clear();
+                 }
+-                self.set_properties_tab(12);
+             }
+             self.set_properties_tab(12);
+             self.preferences.right_panel = true;
+@@ -319,6 +357,26 @@
+         }
+         let Some(node) = self.uv.node else { return };
+         match a {
++            U::Layer(layer) => {
++                let layer=usize::from(layer);
++                if self.editor.editable_mesh(node).is_ok_and(|m|layer<self.uv_layer_count(m)) && self.uv.layer!=layer {
++                    self.cancel_drag(); self.uv.layer=layer; self.uv.selected.clear(); self.uv.edges.clear();
++                }
++            }
++            U::DuplicateLayer => {
++                let Ok(m)=self.editor.editable_mesh(node) else{return;};let next=self.uv_layer_count(m);
++                if next>=poseforge_core::UV_SET_COUNT {return;}
++                let r=self.editor.edit_mesh(node,MeshEdit::UvLayer{layer:self.uv.layer,edit:UvEdit::DuplicateLayer});
++                if self.result(r).is_some(){self.uv.layer=next;self.invalidate_geometry();self.update_dirty();}
++            }
++            U::PackMargin => self.input(Action::Uv(a),ui::number_caption(f64::from(self.uv.margin)*100.)),
++            U::Align(axis)|U::Mirror(axis) => {
++                if self.uv.selected.len()<2 {return;}
++                let vertices=self.uv.selected.clone();
++                let edit=if matches!(a,U::Align(_)){UvEdit::Align{vertices,axis}}else{UvEdit::Mirror{vertices,axis}};
++                let r=self.editor.edit_mesh(node,MeshEdit::UvLayer{layer:self.uv.layer,edit});
++                if self.result(r).is_some(){self.invalidate_geometry();self.update_dirty();}
++            }
+             U::Backdrop => {
+                 self.uv_click();
+             }
+@@ -359,21 +417,25 @@
+             }
+             U::Unwrap | U::Pack => {
+                 let edit = if a == U::Unwrap {
+-                    UvEdit::Unwrap
++                    UvEdit::UnwrapWithMargin{margin:self.uv.margin}
+                 } else {
+-                    UvEdit::Pack { margin: 0.02 }
++                    UvEdit::Pack { margin:self.uv.margin }
+                 };
+                 let before = self.editor.project.clone();
+                 let (tx, rx) = mpsc::channel();
+                 let cancel = Arc::new(AtomicBool::new(false));
+                 let c = cancel.clone();
+-                std::thread::spawn(move || {
+-                    let message = match prepare(&before, node, edit, &c) {
+-                        Ok(after) => JobMessage::UvReady(Box::new(before), Box::new(after)),
++                let layer=self.uv.layer;
++                let window=self.window.clone();
++                let worker=std::thread::Builder::new().name("uv-layout".into()).spawn(move || {
++                    let message = match prepare(&before,node,layer,edit,&c) {
++                        Ok(after) => JobMessage::UvReady(Box::new(before),Box::new(after),node,layer),
+                         Err(e) => JobMessage::Error(e),
+                     };
+                     let _ = tx.send(message);
++                    if let Some(window)=window {window.request_redraw();}
+                 });
++                if let Err(e)=worker {self.status=e.to_string();return;}
+                 self.job = Some(Job {
+                     receiver: rx,
+                     cancel,
+@@ -397,7 +459,7 @@
+         let mut max = Vec2::splat(f32::NEG_INFINITY);
+         for (i, v) in mesh.vertices.iter().enumerate() {
+             if self.uv.selected.is_empty() || self.uv.selected.contains(&i) {
+-                let p = Vec2::from_array(v.uv);
++                let p = Vec2::from_array(v.tex_coord(self.uv.layer));
+                 min = min.min(p);
+                 max = max.max(p);
+             }
+@@ -413,6 +475,10 @@
+         self.uv.pan = Vec2::new(0.5 - c.x, c.y - 0.5) * self.uv_unit();
+     }
+     pub(super) fn uv_confirm(&mut self, a: &Action, text: &str) -> Result<bool, String> {
++        if *a==Action::Uv(U::PackMargin) {
++            self.uv.margin=surfaces::number(text,0.1,20.)?/100.;
++            return Ok(true);
++        }
+         let Action::Uv(U::Number(i) | U::PanelNumber(i)) = *a else {
+             return Ok(false);
+         };
+@@ -425,12 +491,12 @@
+         self.editor
+             .edit_mesh(
+                 node,
+-                MeshEdit::Uv(UvEdit::Transform {
++                MeshEdit::UvLayer{layer:self.uv.layer,edit:UvEdit::Transform {
+                     vertices: self.uv.selected.clone(),
+                     offset,
+                     angle: if i == 2 { value } else { 0. },
+                     scale: if i == 3 { value } else { 1. },
+-                }),
++                }},
+             )
+             .map_err(|e| e.to_string())?;
+         self.invalidate_geometry();
+@@ -455,13 +521,13 @@
+                     .vertices
+                     .iter()
+                     .enumerate()
+-                    .map(|(i, v)| (i, self.uv_screen(Vec2::from_array(v.uv)).distance(pointer)))
++                    .map(|(i, v)| (i, self.uv_screen(Vec2::from_array(v.tex_coord(self.uv.layer))).distance(pointer)))
+                     .filter(|(_, d)| *d <= 10.)
+                     .min_by(|a, b| a.1.total_cmp(&b.1));
+                 if let Some((v, _)) = nearest {
+-                    let key = uv_key(&mesh, v);
++                    let key = uv_key(&mesh,v,self.uv.layer);
+                     chosen = (0..mesh.vertices.len())
+-                        .filter(|&i| uv_key(&mesh, i) == key)
++                        .filter(|&i| uv_key(&mesh,i,self.uv.layer) == key)
+                         .collect();
+                 }
+             }
+@@ -472,8 +538,8 @@
+                     for j in 0..face.len() {
+                         let a = face[j] as usize;
+                         let b = face[(j + 1) % face.len()] as usize;
+-                        let pa = self.uv_screen(Vec2::from_array(mesh.vertices[a].uv));
+-                        let pb = self.uv_screen(Vec2::from_array(mesh.vertices[b].uv));
++                        let pa = self.uv_screen(Vec2::from_array(mesh.vertices[a].tex_coord(self.uv.layer)));
++                        let pb = self.uv_screen(Vec2::from_array(mesh.vertices[b].tex_coord(self.uv.layer)));
+                         let d = pb - pa;
+                         let t =
+                             ((pointer - pa).dot(d) / d.length_squared().max(1e-12)).clamp(0., 1.);
+@@ -487,9 +553,9 @@
+                         }
+                     }
+                 }
+-                let keys: BTreeSet<_> = chosen.iter().map(|&i| uv_key(&mesh, i)).collect();
++                let keys: BTreeSet<_> = chosen.iter().map(|&i| uv_key(&mesh,i,self.uv.layer)).collect();
+                 chosen = (0..mesh.vertices.len())
+-                    .filter(|&i| keys.contains(&uv_key(&mesh, i)))
++                    .filter(|&i| keys.contains(&uv_key(&mesh,i,self.uv.layer)))
+                     .collect();
+             }
+             _ => {
+@@ -498,12 +564,13 @@
+                         .face_vertices(f)
+                         .unwrap()
+                         .iter()
+-                        .map(|&v| Vec2::from_array(mesh.vertices[v as usize].uv))
++                        .map(|&v| Vec2::from_array(mesh.vertices[v as usize].tex_coord(self.uv.layer)))
+                         .collect();
+                     polygon_contains(&points, p)
+                 });
+                 if let Some(face) = face {
+-                    if let Some(island) = c.islands.iter().find(|v| v.contains(&face)) {
++                    let islands=c.islands.get_or_init(||poseforge_core::uv_islands_with_graph(&mesh,self.uv.layer,&c.graph,&c.seams));
++                    if let Some(island) = islands.iter().find(|v| v.contains(&face)) {
+                         for &f in island {
+                             chosen
+                                 .extend(mesh.face_vertices(f).unwrap().iter().map(|&v| v as usize));
+@@ -544,18 +611,11 @@
+             }
+         }
+         // Centre uses the same unique UV coordinates as the core transform.
+-        let unique: BTreeSet<_> = self
+-            .uv
+-            .selected
+-            .iter()
+-            .map(|&i| mesh.vertices[i].uv.map(|x| (x as f64 * 1e7).round() as i64))
+-            .collect();
+-        let center = unique.iter().fold(Vec2::ZERO, |a, p| {
+-            a + Vec2::new(p[0] as f32 / 1e7, p[1] as f32 / 1e7)
+-        }) / unique.len().max(1) as f32;
++        let Some(center)=poseforge_core::uv_selection_center(&mesh,self.uv.layer,&self.uv.selected) else{return;};
+         self.editor.begin_edit("Трансформация UV");
+         self.drag = Some(Drag::Uv(UvDrag {
+             node,
++            layer:self.uv.layer,
+             original: mesh,
+             selected: self.uv.selected.clone(),
+             start: p,
+@@ -604,12 +664,12 @@
+         let r = self.editor.preview_mesh(
+             d.node,
+             &d.original,
+-            MeshEdit::Uv(UvEdit::Transform {
++            MeshEdit::UvLayer{layer:d.layer,edit:UvEdit::Transform {
+                 vertices: d.selected.clone(),
+                 offset,
+                 angle,
+                 scale,
+-            }),
++            }},
+         );
+         if self.result(r).is_some() {
+             self.invalidate_geometry();
+@@ -734,9 +794,9 @@
+             .uv
+             .node
+             .and_then(|id| self.editor.editable_mesh(id).ok());
+-        u.fitted_label(
++        u.raw_fitted_label(
+             [x + 12., y + 12., w - 58., 20.],
+-            &mesh.map_or_else(|| "UV".into(), |m| format!("UV · {}", m.name)),
++            &mesh.map_or_else(|| "UV".into(), |m| format!("UV{} · {}",self.uv.layer,m.name)),
+             13.,
+             p.accent,
+         );
+@@ -830,23 +890,26 @@
+         }
+         let a = self.uv_screen(Vec2::new(0., 1.));
+         u.surface_outline([a.x, a.y, self.uv_unit(), self.uv_unit()], p.muted);
++        let stretch=self.uv.stretch.then(||c.stretch.get_or_init(||(0..mesh.face_count()).map(|f|
++            poseforge_core::uv_stretch_for_layer(mesh,f,self.uv.layer)).collect()));
+         for f in 0..mesh.face_count() {
+             let face = mesh.face_vertices(f).unwrap();
+             for j in 0..face.len() {
+                 let a = face[j] as usize;
+                 let b = face[(j + 1) % face.len()] as usize;
+-                let pa = self.uv_screen(Vec2::from_array(mesh.vertices[a].uv));
+-                let pb = self.uv_screen(Vec2::from_array(mesh.vertices[b].uv));
++                let pa = self.uv_screen(Vec2::from_array(mesh.vertices[a].tex_coord(self.uv.layer)));
++                let pb = self.uv_screen(Vec2::from_array(mesh.vertices[b].tex_coord(self.uv.layer)));
+                 let ca = c.graph.canonical[a];
+                 let cb = c.graph.canonical[b];
+                 let selected = self.uv.selected.contains(&a) && self.uv.selected.contains(&b);
+                 let seam = c.seams.contains(&(ca.min(cb), ca.max(cb)));
+-                let heat = ((c.stretch[f].max(1.).log2()) / 3.).clamp(0., 1.);
++                let Some((pa,pb))=crate::bones::clip_segment(pa,pb,canvas) else {continue;};
+                 let color = if selected {
+                     p.accent
+                 } else if seam {
+                     [1., 0.4, 0.2, 1.]
+-                } else if self.uv.stretch {
++                } else if let Some(values)=stretch {
++                    let heat=(values[f].max(1.).log2()/3.).clamp(0.,1.);
+                     [heat, 0.7 * (1. - heat), 1. - heat, 1.]
+                 } else {
+                     p.text
+@@ -861,7 +924,8 @@
+         }
+         if self.uv.mode == 0 {
+             for (i, v) in mesh.vertices.iter().enumerate() {
+-                let point = self.uv_screen(Vec2::from_array(v.uv));
++                let point = self.uv_screen(Vec2::from_array(v.tex_coord(self.uv.layer)));
++                if !ui::contains(canvas,point.to_array()) {continue;}
+                 let selected = self.uv.selected.contains(&i);
+                 let size = if selected { 5. } else { 3. };
+                 u.rect(
+@@ -906,6 +970,34 @@
+         app.authoring.editing = Some(1);
+         app
+     }
++    #[test]
++    fn copied_map_is_editable_with_panel_tools_and_recovers_after_undo() {
++        let mut a = app();
++        a.action(Action::Uv(U::Open));
++        let original = a.editor.project.clone();
++        a.uv_action(U::DuplicateLayer);
++        assert_eq!(a.uv.layer, 1);
++        a.uv_action(U::All);
++        a.ui = a.build_ui();
++        for action in [U::Layer(0), U::Layer(1), U::Align(UvAxis::V), U::Mirror(UvAxis::U), U::PackMargin] {
++            assert!(a.ui.hits.iter().any(|h| h.action == Action::Uv(action)), "{action:?}");
++        }
++        let cache = a.uv_cache(a.editor.editable_mesh(1).unwrap());
++        assert!(cache.stretch.get().is_none());
++        a.uv_confirm(&Action::Uv(U::PackMargin), "6").unwrap();
++        assert!((a.uv.margin - 0.06).abs() < 1e-6);
++        assert!(a.uv_confirm(&Action::Uv(U::PackMargin), "21").is_err());
++        a.uv_action(U::Mirror(UvAxis::U));
++        let mesh = a.editor.editable_mesh(1).unwrap();
++        assert!(mesh.vertices.iter().any(|v| v.uv != v.tex_coord(1)));
++        assert!(mesh.vertices.iter().zip(original.meshes[0].vertices.iter()).all(|(a,b)| a.uv == b.uv));
++        a.editor.undo();
++        a.editor.undo();
++        a.uv_prune();
++        assert_eq!(a.uv.layer, 0);
++        assert_eq!(a.editor.project, original);
++    }
++
+     #[test]
+     fn uv_drag_cancel_commit_and_pan_keep_document_and_view_ownership() {
+         let mut a = app();
+@@ -1071,8 +1163,8 @@
+     fn uv_job_preparation_is_cancelled_or_valid_and_instances_stay_independent() {
+         let a = app();
+         let original = a.editor.project.clone();
+-        assert!(prepare(&original, 1, UvEdit::Unwrap, &AtomicBool::new(true)).is_err());
+-        let after = prepare(&original, 1, UvEdit::Unwrap, &AtomicBool::new(false)).unwrap();
++        assert!(prepare(&original, 1, 0, UvEdit::Unwrap, &AtomicBool::new(true)).is_err());
++        let after = prepare(&original, 1, 0, UvEdit::Unwrap, &AtomicBool::new(false)).unwrap();
+         after.validate().unwrap();
+         assert_ne!(after, original);
+         assert_eq!(a.editor.project, original);
+diff --git a/crates/core/src/animation.rs b/crates/core/src/animation.rs
+--- a/crates/core/src/animation.rs
++++ b/crates/core/src/animation.rs
+@@ -633,7 +633,7 @@
+ ) -> Result<EvaluatedScene, CoreError> {
+     crate::modifiers::cancelled(cancel)?;
+     let mut scene = evaluate_base(project, clip, time, overrides)?;
+-    scene.modifier_meshes = project.evaluated_modifier_meshes_at(&scene.global, cancel)?;
++    scene.modifier_meshes = project.evaluate_stacks_with_sources(&scene.global, Some(&scene.text_meshes), cancel)?;
+     Ok(scene)
+ }
+ /// Transform evaluation without expensive procedural geometry; native previews
+diff --git a/crates/core/src/authoring.rs b/crates/core/src/authoring.rs
+--- a/crates/core/src/authoring.rs
++++ b/crates/core/src/authoring.rs
+@@ -65,6 +65,7 @@
+         matrix: crate::Mat4,
+     },
+     Uv(crate::UvEdit),
++    UvLayer {layer:usize,edit:crate::UvEdit},
+     VertexBevel {
+         vertices: BTreeSet<usize>,
+         amount: f32,
+@@ -177,13 +178,13 @@
+     let preserve_wires = !matches!(operation,
+         MeshEdit::ExtrudeVertices { .. } | MeshEdit::DeleteComponents { .. } | MeshEdit::SubdivideSelectedCount { .. } | MeshEdit::SubdivideSelected { .. } | MeshEdit::Topology {..}
+         | MeshEdit::Transform { .. } | MeshEdit::Translate { .. } | MeshEdit::Slide { .. }
+-        | MeshEdit::WeightedTransform { .. } | MeshEdit::Shape { .. } | MeshEdit::Knife { .. } | MeshEdit::KnifeStroke {..} | MeshEdit::KnifeGap {..} | MeshEdit::Array {..} | MeshEdit::Uv(_));
++        | MeshEdit::WeightedTransform { .. } | MeshEdit::Shape { .. } | MeshEdit::Knife { .. } | MeshEdit::KnifeStroke {..} | MeshEdit::KnifeGap {..} | MeshEdit::Array {..} | MeshEdit::Uv(_) | MeshEdit::UvLayer{..});
+     let wires: Vec<_> = if preserve_wires { mesh.topology.iter().flat_map(|t|t.loose_edges.iter())
+         .map(|e|(*e,e.map(|v|mesh.vertices[v as usize]))).collect() } else {Vec::new()};
+     if !wires.is_empty() && !matches!(operation, MeshEdit::BridgeAdvanced {..} | MeshEdit::Bridge {..}) {mesh.topology.as_mut().unwrap().loose_edges.clear();}
+     let remap = !matches!(
+         operation,
+-        MeshEdit::Uv(_)
++        MeshEdit::Uv(_) | MeshEdit::UvLayer{..}
+             | MeshEdit::VertexBevel { .. } | MeshEdit::VertexBevelProfile { .. }
+             | MeshEdit::Shape { .. }
+             | MeshEdit::Knife { .. } | MeshEdit::KnifeStroke {..} | MeshEdit::KnifeGap {..} | MeshEdit::Array {..}
+@@ -321,6 +322,7 @@
+         MeshEdit::WeightedTransform { weights, matrix } => {
+             return crate::mesh_advanced::weighted_transform(mesh, weights, *matrix)
+         }
++        MeshEdit::UvLayer{layer,edit} => return crate::edit_uv_layer(mesh,*layer,edit.clone(),&std::sync::atomic::AtomicBool::new(false)),
+         MeshEdit::Uv(edit) => {
+             return crate::edit_uv(
+                 mesh,
+@@ -387,7 +389,7 @@
+         | MeshEdit::Knife { .. }
+         | MeshEdit::Slide { .. }
+         | MeshEdit::WeightedTransform { .. }
+-        | MeshEdit::Uv(_)
++        | MeshEdit::Uv(_) | MeshEdit::UvLayer{..}
+         | MeshEdit::VertexBevel { .. } | MeshEdit::VertexBevelProfile { .. } | MeshEdit::EdgeBevelFiltered { .. }
+         | MeshEdit::EdgeBevel { .. }
+         | MeshEdit::MergeVertices { .. }
+diff --git a/crates/core/src/extra_uvs.rs b/crates/core/src/extra_uvs.rs
+--- a/crates/core/src/extra_uvs.rs
++++ b/crates/core/src/extra_uvs.rs
+@@ -48,3 +48,15 @@
+         if set == 0 { self.uv } else { self.extra_uvs.as_slice().get(set-1).copied().unwrap_or_default() }
+     }
+ }
++
++impl crate::Mesh {
++    /// UV0 exists even on meshes whose vertices have only the default coordinates.
++    pub fn uv_layer_count(&self) -> usize {
++        1 + self.vertices.iter().map(|v|v.extra_uvs.as_slice().len()).max().unwrap_or(0)
++    }
++}
++impl crate::Vertex {
++    pub(crate) fn set_tex_coord(&mut self,layer:usize,value:[f32;2]) {
++        if layer==0 {self.uv=value;}else{self.extra_uvs.set(layer,value);}
++    }
++}
+diff --git a/crates/core/src/folder_modifiers.rs b/crates/core/src/folder_modifiers.rs
+--- a/crates/core/src/folder_modifiers.rs
++++ b/crates/core/src/folder_modifiers.rs
+@@ -596,7 +596,7 @@
+         source.apply_text_meshes(&scene.text_meshes);
+         let geometry = self
+             .project
+-            .evaluated_modifier_meshes_at(&scene.global, cancel)?;
++            .evaluate_stacks_with_sources(&scene.global, Some(&scene.text_meshes), cancel)?;
+         source.apply_modifier_meshes(&geometry);
+         for n in &mut source.nodes {
+             if let Some(w) = scene.morph_weights.get(&n.id) {
+diff --git a/crates/core/src/lib.rs b/crates/core/src/lib.rs
+--- a/crates/core/src/lib.rs
++++ b/crates/core/src/lib.rs
+@@ -127,7 +127,7 @@
+ mod vertex_bevel;
+ 
+ mod uv_edit;
+-pub use uv_edit::{edit_uv, uv_islands, uv_seams, uv_stretch, UvEdit};
++pub use uv_edit::{edit_uv,edit_uv_layer,uv_islands,uv_islands_for_layer,uv_islands_with_graph,uv_seams,uv_seams_with_graph,uv_selection_center,uv_stretch,uv_stretch_for_layer,UvAxis,UvEdit};
+ 
+ mod mesh_advanced;
+ pub use mesh_advanced::{proportional_weights, slide_handle, EdgePoint};
+diff --git a/crates/core/src/modifiers.rs b/crates/core/src/modifiers.rs
+--- a/crates/core/src/modifiers.rs
++++ b/crates/core/src/modifiers.rs
+@@ -611,6 +611,13 @@
+         )
+     }
+ 
++    /// Animation may have already bent this particular text instance along its path.
++    pub fn prepare_sampled_modifiers(&self,id:NodeId,scene:&crate::EvaluatedScene)->Result<PreparedModifiers,CoreError> {
++        let node=self.node(id).ok_or(CoreError::MissingNode(id))?;
++        let source=scene.text_meshes.get(&id).or_else(||node.mesh.and_then(|m|self.mesh(m)));
++        Self::prepare_stack(node,&node.modifiers,source,&scene.global,|id|self.node(id).and_then(|n|n.curve.as_ref()))
++    }
++
+     /// Input of a selected row, including preceding geometry and animated curve arrays.
+     pub fn prepare_modifier_prefix(&self, owner:NodeId, id:u64, globals:&BTreeMap<NodeId,crate::Mat4>) -> Result<PreparedModifiers,CoreError> {
+         let node=self.node(owner).ok_or(CoreError::MissingNode(owner))?;
+@@ -630,6 +637,14 @@
+         globals: &'a BTreeMap<NodeId, crate::Mat4>,
+         include: impl Fn(&crate::Node) -> bool + 'a,
+     ) -> impl Iterator<Item = (NodeId, Result<PreparedModifiers, CoreError>)> + 'a {
++        self.prepare_stacks_with_sources(globals,None,include)
++    }
++
++    pub fn prepare_stacks_with_sources<'a>(
++        &'a self, globals: &'a BTreeMap<NodeId,crate::Mat4>,
++        sources: Option<&'a BTreeMap<NodeId,Mesh>>,
++        include: impl Fn(&crate::Node)->bool+'a,
++    ) -> impl Iterator<Item=(NodeId,Result<PreparedModifiers,CoreError>)>+'a {
+         let mut owners = self
+             .nodes
+             .iter()
+@@ -646,7 +661,7 @@
+             );
+         }
+         owners.map(move |node| {
+-            let mesh = node.mesh.and_then(|id| meshes.get(&id).copied());
++            let mesh = sources.and_then(|s|s.get(&node.id)).or_else(||node.mesh.and_then(|id| meshes.get(&id).copied()));
+             (
+                 node.id,
+                 Self::prepare_stack(node, &node.modifiers, mesh, globals, |id| curves.get(&id).copied()),
+@@ -725,7 +740,6 @@
+                 && n.physics.is_none()
+                 && n.fluid.is_none()
+                 && n.destruction.is_none()
+-                && n.text.is_none()
+                 && n.fx.is_none()
+                 && !n.is_joint
+         })
+@@ -793,6 +807,10 @@
+         &self,
+         cancel: &AtomicBool,
+     ) -> Result<BTreeMap<NodeId, Mesh>, CoreError> {
++        if self.nodes.iter().any(|n|n.text.as_ref().is_some_and(|t|t.on_curve) && n.curve_binding.is_some() && n.modifiers.iter().any(MeshModifier::changes_base)) {
++            let scene=crate::evaluate_base(self,None,0.,&BTreeMap::new())?;
++            return self.evaluate_stacks_with_sources(&scene.global,Some(&scene.text_meshes),cancel);
++        }
+         self.evaluated_modifier_meshes_at(&self.global_transforms()?, cancel)
+     }
+     pub fn evaluated_modifier_meshes_at(
+@@ -800,8 +818,14 @@
+         globals: &BTreeMap<NodeId, crate::Mat4>,
+         cancel: &AtomicBool,
+     ) -> Result<BTreeMap<NodeId, Mesh>, CoreError> {
++        self.evaluate_stacks_with_sources(globals,None,cancel)
++    }
++
++    pub(crate) fn evaluate_stacks_with_sources(
++        &self,globals:&BTreeMap<NodeId,crate::Mat4>,sources:Option<&BTreeMap<NodeId,Mesh>>,cancel:&AtomicBool,
++    )->Result<BTreeMap<NodeId,Mesh>,CoreError>{
+         cancelled(cancel)?;
+-        self.prepare_enabled_modifiers(globals, |_| true)
++        self.prepare_stacks_with_sources(globals,sources,|_| true)
+             .map(|(id, input)| {
+                 cancelled(cancel)?;
+                 Ok((id, input?.evaluate(cancel)?))
+@@ -813,7 +837,7 @@
+ impl Editor {
+     pub fn apply_modifiers(&mut self, id: NodeId) -> Result<(), CoreError> {
+         let node = self.modifier_owner(id)?;
+-        if node.modifier_folder.is_some() && !node.modifiers.is_empty() {
++        if (node.modifier_folder.is_some() || node.text.is_some()) && !node.modifiers.is_empty() {
+             let ids=node.modifiers.iter().map(|m|m.id).collect();
+             return self.apply_modifier_rows(id,&ids);
+         }
+@@ -836,9 +860,10 @@
+         mesh: Mesh,
+     ) -> Result<(), CoreError> {
+         let node = self.modifier_owner(id)?;
++        let scene=self.evaluated_base()?;
+         if &self
+             .project
+-            .prepare_modifiers(id, &self.evaluated_base()?.global)?
++            .prepare_sampled_modifiers(id, &scene)?
+             .key
+             != expected
+         {
+@@ -850,7 +875,7 @@
+             return Ok(());
+         }
+         let ids=node.modifiers.iter().map(|m|m.id).collect();
+-        self.commit_modifier_rows(id,&ids,mesh,&self.evaluated_base()?,&AtomicBool::new(false))
++        self.commit_modifier_rows(id,&ids,mesh,&scene,&AtomicBool::new(false))
+     }
+ 
+     fn commit_modifier_rows(&mut self,id:NodeId,ids:&BTreeSet<u64>,mut mesh:Mesh,scene:&crate::EvaluatedScene,cancel:&AtomicBool)->Result<(),CoreError> {
+@@ -882,6 +907,9 @@
+             }
+             let baked_node=candidate.node_mut(id).unwrap();
+             baked_node.mesh=Some(next);
++            // Once glyph geometry is baked it must not be regenerated from a caption.
++            // Surface-only applications leave the editable text source intact.
++            baked_node.text=None;
+             // Baking creates explicit geometry. Preserve an editable source curve for
+             // animation/path references by leaving it on the owner as a separate guide.
+             if let Some(mut guide)=baked_node.curve.take() {
+@@ -945,6 +973,14 @@
+         if let ModifierSettings::Bend { ref mut axis, .. } | ModifierSettings::Wave { ref mut axis, .. } = modifier.settings {
+             let input = self.project.node(node).and_then(|n|n.mesh).and_then(|id|self.project.mesh(id));
+             if let Some(mesh) = input { *axis = crate::modifier_handles::initial_axis(mesh,*axis); }
++        }
++        if let (Some(text),ModifierSettings::Array{offset,..})=(&owner.text,&mut modifier.settings) {
++            if let Some(mesh)=owner.mesh.and_then(|id|self.project.mesh(id)) {
++                let (min,max)=mesh.vertices.iter().fold((f32::INFINITY,f32::NEG_INFINITY),|(lo,hi),v|
++                    (lo.min(v.position[0]),hi.max(v.position[0])));
++                let width=max-min+text.size*0.15;
++                if width.is_finite() {offset[0]=width.clamp(0.001,10000.);}
++            }
+         }
+         modifier.folder = folder;
+         modifier.selection=selection.map(std::sync::Arc::new);
+@@ -1073,7 +1109,7 @@
+         if selected.is_empty() || selected.len()!=ids.len() {return Err(error("Выбор модификаторов изменился"));}
+         if let Some(folder)=node.modifier_folder {return self.bake_folder_modifiers(folder,owner,&selected,cancel);}
+         let scene=self.evaluated_base()?;
+-        let source=node.mesh.and_then(|m|self.project.mesh(m)).ok_or_else(||error("Для применения добавьте профиль кривой"))?;
++        let source=scene.text_meshes.get(&owner).or_else(||node.mesh.and_then(|m|self.project.mesh(m))).ok_or_else(||error("Для применения добавьте профиль кривой"))?;
+         let baked=self.project.surface_stage(node,source,&selected,&scene.global,cancel)?;
+         self.commit_modifier_rows(owner,ids,baked,&scene,cancel)
+     }
+diff --git a/crates/core/src/uv_edit.rs b/crates/core/src/uv_edit.rs
+--- a/crates/core/src/uv_edit.rs
++++ b/crates/core/src/uv_edit.rs
+@@ -5,8 +5,18 @@
+     collections::{BTreeMap, BTreeSet, VecDeque},
+     sync::atomic::{AtomicBool, Ordering},
+ };
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum UvAxis { U, V }
++impl UvAxis {
++    fn index(self)->usize {match self {Self::U=>0,Self::V=>1}}
++}
++
+ #[derive(Clone, Debug)]
+ pub enum UvEdit {
++    DuplicateLayer,
++    Align {vertices:BTreeSet<usize>,axis:UvAxis},
++    Mirror {vertices:BTreeSet<usize>,axis:UvAxis},
++    UnwrapWithMargin {margin:f32},
+     Seams {
+         edges: BTreeSet<(usize, usize)>,
+         marked: bool,
+@@ -42,7 +52,10 @@
+     }
+ }
+ pub fn uv_seams(mesh: &Mesh) -> BTreeSet<(usize, usize)> {
+-    let graph = MeshConnectivity::new(mesh);
++    if mesh.topology.as_ref().is_none_or(|t| t.uv_seams.is_empty()) { return BTreeSet::new(); }
++    uv_seams_with_graph(mesh,&MeshConnectivity::new(mesh))
++}
++pub fn uv_seams_with_graph(mesh:&Mesh,graph:&MeshConnectivity)->BTreeSet<(usize,usize)> {
+     mesh.topology
+         .iter()
+         .flat_map(|t| &t.uv_seams)
+@@ -59,8 +72,14 @@
+ }
+ /// Islands follow both explicit seams and existing discontinuities in UV0.
+ pub fn uv_islands(mesh: &Mesh) -> Vec<Vec<usize>> {
+-    let g = MeshConnectivity::new(mesh);
+-    let seams = uv_seams(mesh);
++    uv_islands_for_layer(mesh,0)
++}
++pub fn uv_islands_for_layer(mesh:&Mesh,layer:usize)->Vec<Vec<usize>> {
++    let g=MeshConnectivity::new(mesh);
++    let seams=uv_seams_with_graph(mesh,&g);
++    uv_islands_with_graph(mesh,layer,&g,&seams)
++}
++pub fn uv_islands_with_graph(mesh:&Mesh,layer:usize,g:&MeshConnectivity,seams:&BTreeSet<(usize,usize)>)->Vec<Vec<usize>> {
+     let mut neighbors = vec![Vec::new(); mesh.face_count()];
+     type Side = (usize, [i64; 2], [i64; 2]);
+     let mut sides = BTreeMap::<(usize, usize), Vec<Side>>::new();
+@@ -74,8 +93,8 @@
+             let (a, b) = if ca < cb { (a, b) } else { (b, a) };
+             sides.entry(edge(ca, cb)).or_default().push((
+                 f,
+-                uv_key(mesh.vertices[a].uv),
+-                uv_key(mesh.vertices[b].uv),
++                uv_key(mesh.vertices[a].tex_coord(layer)),
++                uv_key(mesh.vertices[b].tex_coord(layer)),
+             ));
+         }
+     }
+@@ -134,6 +153,30 @@
+ }
+ 
+ pub fn edit_uv(mesh: &mut Mesh, edit: UvEdit, cancel: &AtomicBool) -> Result<(), CoreError> {
++    edit_uv_layer(mesh,0,edit,cancel)
++}
++
++/// Keep linked instances and the caller's mesh intact on cancellation or invalid output.
++pub fn edit_uv_layer(mesh:&mut Mesh,layer:usize,edit:UvEdit,cancel:&AtomicBool)->Result<(),CoreError>{
++    if layer>=crate::UV_SET_COUNT || (layer!=0 && !mesh.vertices.iter().any(|v| v.extra_uvs.as_slice().len()>=layer)) {return Err(error("UV-карта недоступна"));}
++    let mut draft=mesh.clone();
++    edit_layer(&mut draft,layer,edit,cancel)?;
++    if cancel.load(Ordering::Relaxed) {return Err(error("Операция UV отменена"));}
++    *mesh=draft;
++    Ok(())
++}
++
++pub fn uv_selection_center(mesh:&Mesh,layer:usize,vertices:&BTreeSet<usize>)->Option<Vec2> {
++    let mut unique=BTreeSet::new();
++    let mut sum=glam::DVec2::ZERO;
++    for &id in vertices {
++        let uv=mesh.vertices.get(id)?.tex_coord(layer);
++        if unique.insert(uv_key(uv)) {sum+=Vec2::from_array(uv).as_dvec2();}
++    }
++    (!unique.is_empty()).then(||(sum/unique.len() as f64).as_vec2())
++}
++
++fn edit_layer(mesh:&mut Mesh,layer:usize,edit:UvEdit,cancel:&AtomicBool)->Result<(),CoreError>{
+     if cancel.load(Ordering::Relaxed) {
+         return Err(error("Операция UV отменена"));
+     }
+@@ -143,7 +186,7 @@
+             if edges.is_empty() || edges.iter().any(|e| !g.edges.contains(e)) {
+                 return Err(error("Выберите рёбра для UV-шва"));
+             }
+-            let mut seams = uv_seams(mesh);
++            let mut seams = uv_seams_with_graph(mesh,&g);
+             for e in edges {
+                 if marked {
+                     seams.insert(e);
+@@ -157,8 +200,26 @@
+                 .map(|(a, b)| [a as u32, b as u32])
+                 .collect();
+         }
+-        UvEdit::Unwrap => unwrap(mesh, cancel)?,
+-        UvEdit::Pack { margin } => pack(mesh, margin, cancel)?,
++        UvEdit::DuplicateLayer => {
++            let next=mesh.uv_layer_count();
++            if next>=crate::UV_SET_COUNT {return Err(error("Поддерживается до восьми UV-развёрток"));}
++            for v in mesh.vertices.iter_mut() {let uv=v.tex_coord(layer);v.set_tex_coord(next,uv);}
++        }
++        UvEdit::Align{ref vertices,axis} | UvEdit::Mirror{ref vertices,axis} => {
++            let pivot=uv_selection_center(mesh,layer,vertices).ok_or_else(||error("Выберите UV для преобразования"))?;
++            let k=axis.index();
++            let mirror=matches!(edit,UvEdit::Mirror{..});
++            for &i in vertices {
++                let v=&mut mesh.vertices[i];
++                let mut uv=v.tex_coord(layer);
++                uv[k]=if mirror {2.*pivot[k]-uv[k]}else{pivot[k]};
++                if !uv[k].is_finite() || uv[k].abs()>1e6 {return Err(error("UV выходит за допустимые координаты"));}
++                v.set_tex_coord(layer,uv);
++            }
++        }
++        UvEdit::Unwrap => unwrap(mesh,layer,0.02,cancel)?,
++        UvEdit::UnwrapWithMargin{margin} => unwrap(mesh,layer,margin,cancel)?,
++        UvEdit::Pack { margin } => pack(mesh,layer,margin,cancel)?,
+         UvEdit::Transform {
+             vertices,
+             offset,
+@@ -175,25 +236,17 @@
+             {
+                 return Err(error("Выберите UV и задайте конечное преобразование"));
+             }
+-            let unique: BTreeSet<_> = vertices
+-                .iter()
+-                .map(|&i| uv_key(mesh.vertices[i].uv))
+-                .collect();
+-            let pivot = unique
+-                .iter()
+-                .map(|k| Vec2::new(k[0] as f32 / 1e7, k[1] as f32 / 1e7))
+-                .sum::<Vec2>()
+-                / unique.len() as f32;
++            let pivot=uv_selection_center(mesh,layer,&vertices).ok_or_else(||error("Выберите UV для преобразования"))?;
+             let (sn, cs) = angle.to_radians().sin_cos();
+             for i in vertices {
+-                let p = (Vec2::from_array(mesh.vertices[i].uv) - pivot) * scale;
++                let p = (Vec2::from_array(mesh.vertices[i].tex_coord(layer)) - pivot) * scale;
+                 let q = pivot
+                     + Vec2::new(cs * p.x - sn * p.y, sn * p.x + cs * p.y)
+                     + Vec2::from_array(offset);
+                 if !q.is_finite() || q.abs().max_element() > 1e6 {
+                     return Err(error("UV выходит за допустимые координаты"));
+                 }
+-                mesh.vertices[i].uv = q.to_array();
++                mesh.vertices[i].set_tex_coord(layer,q.to_array());
+             }
+         }
+     }
+@@ -202,9 +255,10 @@
+     }
+     Ok(())
+ }
+-fn unwrap(mesh: &mut Mesh, cancel: &AtomicBool) -> Result<(), CoreError> {
++fn unwrap(mesh:&mut Mesh,layer:usize,margin:f32,cancel:&AtomicBool)->Result<(),CoreError>{
++    validate_margin(margin)?;
+     let g = MeshConnectivity::new(mesh);
+-    let seams = uv_seams(mesh);
++    let seams = uv_seams_with_graph(mesh,&g);
+     let faces: Vec<_> = (0..mesh.face_count())
+         .map(|f| mesh.face_vertices(f).unwrap().to_vec())
+         .collect();
+@@ -224,6 +278,7 @@
+         let mut q = VecDeque::from([seed]);
+         assigned[seed] = true;
+         while let Some(f) = q.pop_front() {
++            if chart.len()%2048==0 && cancel.load(Ordering::Relaxed) {return Err(error("Развёртка отменена"));}
+             chart.push(f);
+             let face = &faces[f];
+             for j in 0..face.len() {
+@@ -234,7 +289,7 @@
+                 if seams.contains(&e) {
+                     continue;
+                 }
+-                let neighbors = &g.edge_faces[&e];
++                let Some(neighbors)=g.edge_faces.get(&e) else {continue;};
+                 if neighbors.len() != 2 {
+                     continue;
+                 }
+@@ -263,19 +318,21 @@
+             corners.extend(faces[f].iter().map(|&v| v as usize));
+         }
+         let mut parent: Vec<_> = (0..corners.len()).collect();
+-        for (&e, adj) in &g.edge_faces {
+-            if adj.len() != 2 || seams.contains(&e) || !adj.iter().all(|f| members.contains(f)) {
+-                continue;
+-            }
+-            for endpoint in [e.0, e.1] {
+-                let find = |f| {
+-                    offsets[&f]
+-                        + faces[f]
+-                            .iter()
+-                            .position(|&v| g.canonical[v as usize] == endpoint)
+-                            .unwrap()
+-                };
+-                join(&mut parent, find(adj[0]), find(adj[1]));
++        // Visit the edges of this chart once, including on meshes with many disconnected islands.
++        for &face in &chart {
++            let polygon=&faces[face];
++            for j in 0..polygon.len() {
++                let a=g.canonical[polygon[j] as usize];
++                let b=g.canonical[polygon[(j+1)%polygon.len()] as usize];
++                let e=edge(a,b);
++                let Some(adj)=g.edge_faces.get(&e) else {continue;};
++                if adj.len()!=2 || adj[0]!=face || seams.contains(&e) || !members.contains(&adj[1]) {continue;}
++                let neighbor=adj[1];
++                for (corner,endpoint) in [(j,a),((j+1)%polygon.len(),b)] {
++                    if let Some(other)=faces[neighbor].iter().position(|&i|g.canonical[i as usize]==endpoint) {
++                        join(&mut parent,offsets[&face]+corner,offsets[&neighbor]+other);
++                    }
++                }
+             }
+         }
+         let mut remap = BTreeMap::new();
+@@ -328,8 +385,8 @@
+             ));
+         }
+     }
+-    assign_corners(mesh, &faces, &result)?;
+-    pack(mesh, 0.02, cancel)
++    assign_corners(mesh,layer,&faces,&result)?;
++    pack(mesh,layer,margin,cancel)
+ }
+ fn conformal(
+     p: &[Vec3],
+@@ -477,6 +534,7 @@
+ }
+ fn assign_corners(
+     mesh: &mut Mesh,
++    layer:usize,
+     faces: &[Vec<u32>],
+     coords: &[(usize, Vec<[f32; 2]>)],
+ ) -> Result<(), CoreError> {
+@@ -498,10 +556,19 @@
+                         return Err(error("UV-швы превысят предел 65536 вершин"));
+                     }
+                     let v = mesh.vertices[original as usize];
++                    for target in &mut mesh.morph_targets {
++                        for deltas in [&mut target.positions, &mut target.normals] {
++                            if !deltas.is_empty() {
++                                let delta = *deltas.get(original as usize)
++                                    .ok_or_else(|| error("Неверное число вершин морфа"))?;
++                                deltas.push(delta);
++                            }
++                        }
++                    }
+                     mesh.vertices.push(v);
+                     (mesh.vertices.len() - 1) as u32
+                 };
+-                mesh.vertices[id as usize].uv = uv;
++                mesh.vertices[id as usize].set_tex_coord(layer,uv);
+                 used.insert(key, id);
+                 id
+             };
+@@ -511,11 +578,15 @@
+     mesh.topology.as_mut().unwrap().faces = out.into();
+     mesh.rebuild_polygon_indices()
+ }
+-fn pack(mesh: &mut Mesh, margin: f32, cancel: &AtomicBool) -> Result<(), CoreError> {
++fn validate_margin(margin:f32)->Result<(),CoreError> {
+     if !margin.is_finite() || !(0.001..=0.2).contains(&margin) {
+         return Err(error("Отступ островов: 0,001–0,2"));
+     }
+-    let islands = uv_islands(mesh);
++    Ok(())
++}
++fn pack(mesh:&mut Mesh,layer:usize,margin:f32,cancel:&AtomicBool)->Result<(),CoreError>{
++    validate_margin(margin)?;
++    let islands=uv_islands_for_layer(mesh,layer);
+     if islands.len() > 4096 {
+         return Err(error(
+             "Слишком много UV-островов: объедините швы перед упаковкой",
+@@ -532,7 +603,7 @@
+             let mut max = Vec2::splat(f32::NEG_INFINITY);
+             for &f in fs {
+                 for &v in &faces[f] {
+-                    let p = Vec2::from_array(mesh.vertices[v as usize].uv);
++                    let p = Vec2::from_array(mesh.vertices[v as usize].tex_coord(layer));
+                     min = min.min(p);
+                     max = max.max(p);
+                 }
+@@ -592,7 +663,7 @@
+                 faces[f]
+                     .iter()
+                     .map(|&v| {
+-                        ((Vec2::from_array(mesh.vertices[v as usize].uv) - min) * low
++                        ((Vec2::from_array(mesh.vertices[v as usize].tex_coord(layer)) - min) * low
+                             + positions[i])
+                             .to_array()
+                     })
+@@ -600,10 +671,11 @@
+             ));
+         }
+     }
+-    assign_corners(mesh, &faces, &coords)
++    assign_corners(mesh,layer,&faces,&coords)
+ }
+ /// Scale-independent triangle anisotropy: 1 is conformal, larger values stretch.
+-pub fn uv_stretch(mesh: &Mesh, face: usize) -> f32 {
++pub fn uv_stretch(mesh:&Mesh,face:usize)->f32 {uv_stretch_for_layer(mesh,face,0)}
++pub fn uv_stretch_for_layer(mesh:&Mesh,face:usize,layer:usize)->f32 {
+     let Some(f) = mesh.face_vertices(face) else {
+         return 1.;
+     };
+@@ -627,8 +699,8 @@
+         if y < 1e-10 {
+             continue;
+         }
+-        let du = Vec2::from_array(v[1].uv) - Vec2::from_array(v[0].uv);
+-        let dv = Vec2::from_array(v[2].uv) - Vec2::from_array(v[0].uv);
++        let du = Vec2::from_array(v[1].tex_coord(layer)) - Vec2::from_array(v[0].tex_coord(layer));
++        let dv = Vec2::from_array(v[2].tex_coord(layer)) - Vec2::from_array(v[0].tex_coord(layer));
+         let c0 = du / l;
+         let c1 = (dv - du * x / l) / y;
+         let aa = c0.length_squared();
+diff --git a/crates/core/tests/advanced_uv.rs b/crates/core/tests/advanced_uv.rs
+--- a/crates/core/tests/advanced_uv.rs
++++ b/crates/core/tests/advanced_uv.rs
+@@ -325,3 +325,57 @@
+     }
+     assert!(uv_stretch(&mesh, 0) >= 999.);
+ }
++
++#[test]
++fn edit_copy_align_and_mirror_a_uv_map_independently() {
++    let mut editor = editor(strip());
++    let original = editor.project.clone();
++    editor.edit_mesh(1, MeshEdit::UvLayer { layer: 0, edit: UvEdit::DuplicateLayer }).unwrap();
++    let first_copy = editor.project.clone();
++    assert_eq!(first_copy.meshes[0].uv_layer_count(), 2);
++    let selected = BTreeSet::from([0, 1, 2]);
++    for (axis, edit) in [(0, UvEdit::Mirror { vertices: selected.clone(), axis: UvAxis::U }),
++                         (1, UvEdit::Align { vertices: BTreeSet::from([0, 3]), axis: UvAxis::V })] {
++        editor.edit_mesh(1, MeshEdit::UvLayer { layer: 1, edit }).unwrap();
++        let m = &editor.project.meshes[0];
++        let value = if axis == 0 { 2. } else { 0.5 };
++        assert_eq!(m.vertices[0].tex_coord(1)[axis], value);
++        assert!(m.vertices.iter().zip(&*original.meshes[0].vertices).all(|(a,b)| a.uv == b.uv && a.position == b.position));
++    }
++    let final_state = editor.project.clone();
++    editor.undo();
++    editor.undo();
++    assert_eq!(editor.project, first_copy);
++    editor.undo();
++    assert_eq!(editor.project, original);
++    for _ in 0..3 { editor.redo(); }
++    assert_eq!(editor.project, final_state);
++}
++
++#[test]
++fn secondary_unwrap_preserves_other_face_corners_limits_and_cancellation() {
++    let mut mesh = PrimitiveSettings::new(PrimitiveKind::Cube).mesh(2, None).unwrap();
++    let cancel = AtomicBool::new(false);
++    let corners = |m: &Mesh, layer| (0..m.face_count()).map(|face| m.face_vertices(face).unwrap()
++        .iter().map(|&v| (m.vertices[v as usize].position, m.vertices[v as usize].tex_coord(layer))).collect::<Vec<_>>()).collect::<Vec<_>>();
++    let original = corners(&mesh, 0);
++    edit_uv_layer(&mut mesh, 0, UvEdit::DuplicateLayer, &cancel).unwrap();
++    edit_uv_layer(&mut mesh, 1, UvEdit::UnwrapWithMargin { margin: 0.05 }, &cancel).unwrap();
++    assert_eq!(corners(&mesh, 0), original);
++    assert_eq!(uv_islands_for_layer(&mesh, 1).len(), 6);
++    assert!(mesh.vertices.iter().all(|v| v.tex_coord(1).iter().all(|x| (0.0499..=0.9501).contains(x))));
++    let secondary = corners(&mesh, 1);
++    edit_uv_layer(&mut mesh, 1, UvEdit::DuplicateLayer, &cancel).unwrap();
++    edit_uv_layer(&mut mesh, 2, UvEdit::Pack { margin: 0.015 }, &cancel).unwrap();
++    assert_eq!(corners(&mesh, 0), original);
++    assert_eq!(corners(&mesh, 1), secondary);
++    while mesh.uv_layer_count() < UV_SET_COUNT {
++        edit_uv_layer(&mut mesh, 1, UvEdit::DuplicateLayer, &cancel).unwrap();
++    }
++    let full = mesh.clone();
++    for (layer, op, stop) in [(1, UvEdit::DuplicateLayer, false), (8, UvEdit::Unwrap, false),
++                              (2, UvEdit::UnwrapWithMargin { margin: 0.5 }, false), (2, UvEdit::Unwrap, true)] {
++        assert!(edit_uv_layer(&mut mesh, layer, op, &AtomicBool::new(stop)).is_err());
++        assert_eq!(mesh, full);
++    }
++}
+diff --git a/crates/core/tests/text_objects.rs b/crates/core/tests/text_objects.rs
+--- a/crates/core/tests/text_objects.rs
++++ b/crates/core/tests/text_objects.rs
+@@ -40,3 +40,55 @@
+     assert!(mesh.vertices.iter().all(|v|v.position[2]==0.));assert!(mesh.vertices.iter().any(|v|v.position[1]< -0.5));
+     e.project.node_mut(id).unwrap().locked=true;assert!(e.convert_text_to_mesh(id).is_err());
+ }
++
++#[test]
++fn editable_caption_accepts_every_modifier_and_keeps_its_live_stack() {
++    for kind in ModifierKind::ALL {
++        let mut editor = Editor::new(Project::default());
++        let id = editor.create_text(TextSettings { content: "I".into(), ..Default::default() }).unwrap();
++        assert!(editor.project.supports_modifier_kind(id, kind), "{kind:?}");
++        editor.add_modifier(id, kind).unwrap();
++        let old = editor.project.clone();
++        let settings = TextSettings { content: "ОI".into(), ..Default::default() };
++        editor.set_text(id, settings.clone()).unwrap();
++        let owner = editor.project.node(id).unwrap();
++        assert_eq!(owner.text.as_ref(), Some(&settings));
++        assert_eq!(owner.modifiers, old.node(id).unwrap().modifiers);
++        let frame = editor.evaluated().unwrap_or_else(|e| panic!("{kind:?}: {e}"));
++        if owner.modifiers[0].changes_base() {
++            let output = &frame.modifier_meshes[&id];
++            assert!(!output.indices.is_empty(), "{kind:?}");
++            assert!(output.vertices.iter().all(|v| Vec3::from_array(v.position).is_finite()));
++        }
++        editor.undo();
++        assert_eq!(editor.project, old);
++    }
++}
++
++#[test]
++fn applying_geometry_bakes_only_the_selected_text_instance_in_one_undo() {
++    let mut editor = Editor::new(Project::default());
++    let id = editor.create_text(TextSettings { content: "Art".into(), ..Default::default() }).unwrap();
++    let other = editor.project.duplicate_subtree(id).unwrap();
++    editor.add_modifier(id, ModifierKind::Array).unwrap();
++    let before = editor.project.clone();
++    let owner = before.node(id).unwrap();
++    let base = before.mesh(owner.mesh.unwrap()).unwrap();
++    let (lo, hi) = base.vertices.iter().map(|v| v.position[0])
++        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
++    assert!(matches!(owner.modifiers[0].settings, ModifierSettings::Array { offset, .. } if offset[0] > hi-lo));
++    let expected = editor.evaluated().unwrap().modifier_meshes[&id].clone();
++    editor.apply_modifiers(id).unwrap();
++    let owner = editor.project.node(id).unwrap();
++    assert!(owner.text.is_none() && owner.modifiers.is_empty());
++    assert_eq!(editor.editable_mesh(id).unwrap().vertices, expected.vertices);
++    assert_eq!(editor.project.node(other), before.node(other));
++    assert_eq!(editor.project.mesh(base.id), Some(base));
++    editor.undo();
++    assert_eq!(editor.project, before);
++    let mut disabled = before.node(id).unwrap().modifiers[0].clone();
++    disabled.enabled = false;
++    editor.update_modifier(id, disabled).unwrap();
++    editor.apply_modifiers(id).unwrap();
++    assert_eq!(editor.project.node(id).unwrap().text, before.node(id).unwrap().text);
++}
+diff --git a/crates/core/tests/text_path_and_empty.rs b/crates/core/tests/text_path_and_empty.rs
+--- a/crates/core/tests/text_path_and_empty.rs
++++ b/crates/core/tests/text_path_and_empty.rs
+@@ -65,3 +65,29 @@
+     assert!(e.transact("Cloth",|p|p.node_mut(id).unwrap().physics=Some(PhysicsSettings {kind:PhysicsKind::Cloth,..Default::default()})).is_err());assert_eq!(e.project,before);
+     e.convert_text_to_mesh(id).unwrap();e.transact("Cloth",|p|p.node_mut(id).unwrap().physics=Some(PhysicsSettings {kind:PhysicsKind::Cloth,..Default::default()})).unwrap();
+ }
++
++#[test]
++fn modifier_preview_and_bake_use_the_glyphs_on_the_current_curve() {
++    let (mut editor, id, curve) = fixture();
++    editor.project.node_mut(curve).unwrap().curve = Some(CurvePreset::Circle.curve());
++    editor.project.node_mut(id).unwrap().curve_binding.as_mut().unwrap().speed = 0.25;
++    editor.add_modifier(id, ModifierKind::Array).unwrap();
++    let original = editor.project.clone();
++    let cancel = std::sync::atomic::AtomicBool::new(false);
++    for time in [0., 0.75] {
++        editor.time = time;
++        let scene = editor.evaluated().unwrap();
++        let mut posed = original.clone();
++        posed.apply_text_meshes(&scene.text_meshes);
++        let expected = posed.prepare_modifiers(id, &scene.global).unwrap().evaluate(&cancel).unwrap();
++        let straight = original.prepare_modifiers(id, &scene.global).unwrap().evaluate(&cancel).unwrap();
++        let output = &scene.modifier_meshes[&id];
++        assert_eq!(output.vertices, expected.vertices);
++        assert_ne!(output.vertices, straight.vertices);
++        editor.apply_modifiers(id).unwrap();
++        let baked = editor.editable_mesh(id).unwrap();
++        assert_eq!(baked.vertices, expected.vertices);
++        editor.undo();
++        assert_eq!(editor.project, original);
++    }
++}
+diff --git a/crates/io/tests/text_and_cloth.rs b/crates/io/tests/text_and_cloth.rs
+--- a/crates/io/tests/text_and_cloth.rs
++++ b/crates/io/tests/text_and_cloth.rs
+@@ -45,3 +45,57 @@
+     let temp=tempfile::tempdir().unwrap();let file=temp.path().join("legacy.3dart");std::fs::write(&file,serde_json::to_vec(&value).unwrap()).unwrap();let loaded=load_project(file).unwrap();
+     assert_eq!(loaded.nodes[0].text,Some(TextSettings::default()));assert!(!loaded.nodes[0].empty);assert_eq!(loaded.meshes,e.project.meshes);
+ }
++
++#[test]
++fn editable_text_stack_round_trips_and_glb_contains_its_evaluated_geometry() {
++    let mut editor = Editor::new(Project::default());
++    let id = editor.create_text(TextSettings { content: "ОI".into(), on_curve: true, ..Default::default() }).unwrap();
++    let curve = editor.project.next_id();
++    let mut path = Node::new(curve, "Path");
++    path.curve = Some(CurvePreset::Circle.curve());
++    editor.project.nodes.push(path);
++    editor.project.node_mut(id).unwrap().curve_binding = Some(CurveBinding { curve, ..Default::default() });
++    editor.add_modifier(id, ModifierKind::Array).unwrap();
++    let dir = tempfile::tempdir().unwrap();
++    let project = dir.path().join("letters.3dart");
++    save_project(&editor.project, &project).unwrap();
++    let restored = load_project(project).unwrap();
++    assert_eq!(restored, editor.project);
++    let expected = restored.evaluated(None, 0.).unwrap().modifier_meshes[&id].clone();
++    let glb = dir.path().join("letters.glb");
++    poseforge_io::export_glb(&restored, &glb, &false.into()).unwrap();
++    let document = gltf::Gltf::open(glb).unwrap();
++    let primitive = document.meshes().next().unwrap().primitives().next().unwrap();
++    let reader = primitive.reader(|_| document.blob.as_deref());
++    let positions: Vec<_> = reader.read_positions().unwrap().collect();
++    assert_eq!(positions, expected.vertices.iter().map(|v| v.position).collect::<Vec<_>>());
++    assert_eq!(reader.read_indices().unwrap().into_u32().count(), expected.indices.len());
++}
++
++#[test]
++fn edit_secondary_blender_uv_and_round_trip_all_three_maps() {
++    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/blender-two-uv.glb");
++    let mut editor = Editor::new(poseforge_io::import_gltf(source).unwrap().project);
++    let id = editor.project.nodes.iter().find(|n| n.mesh.is_some()).unwrap().id;
++    let coords = |mesh: &Mesh, set| mesh.vertices.iter().map(|v| v.tex_coord(set)).collect::<Vec<_>>();
++    let primary = coords(editor.editable_mesh(id).unwrap(), 0);
++    let secondary = coords(editor.editable_mesh(id).unwrap(), 1);
++    editor.edit_mesh(id, MeshEdit::UvLayer { layer: 1, edit: UvEdit::DuplicateLayer }).unwrap();
++    let vertices = (0..primary.len()).collect();
++    editor.edit_mesh(id, MeshEdit::UvLayer { layer: 1, edit: UvEdit::Transform {
++        vertices, offset: [0.125, -0.5], angle: 0., scale: 1.,
++    }}).unwrap();
++    let mesh = editor.editable_mesh(id).unwrap();
++    assert_eq!(coords(mesh, 0), primary);
++    assert_eq!(coords(mesh, 2), secondary);
++    assert_ne!(coords(mesh, 1), secondary);
++    let dir = tempfile::tempdir().unwrap();
++    let file = dir.path().join("maps.3dart");
++    save_project(&editor.project, &file).unwrap();
++    assert_eq!(load_project(file).unwrap(), editor.project);
++    let file = dir.path().join("maps.glb");
++    poseforge_io::export_glb(&editor.project, &file, &false.into()).unwrap();
++    let glb = gltf::Gltf::open(file).unwrap();
++    let primitive = glb.meshes().next().unwrap().primitives().next().unwrap();
++    assert!((0..3).all(|set| primitive.get(&gltf::Semantic::TexCoords(set)).is_some()));
++}

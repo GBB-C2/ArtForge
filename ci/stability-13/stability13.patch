@@ -41,7 +41,7 @@ diff --git a/crates/app/src/animation_controls.rs b/crates/app/src/animation_con
 diff --git a/crates/app/src/animation_interaction_tests.rs b/crates/app/src/animation_interaction_tests.rs
 --- a/crates/app/src/animation_interaction_tests.rs
 +++ b/crates/app/src/animation_interaction_tests.rs
-@@ -757,3 +757,81 @@
+@@ -757,3 +757,88 @@
      a.ui=a.build_ui(); a.mouse=screen(&a);
      assert!(!a.motion_key_pointer_down());
  }
@@ -60,6 +60,9 @@ diff --git a/crates/app/src/animation_interaction_tests.rs b/crates/app/src/anim
 +        Keyframe::new(2.875,vec![1.2,0.4,0.25]),
 +    ];
 +    let original = a.editor.project.clone();
++    // Frame the active key in the unobstructed canvas while the expanded timeline stays open.
++    let pose = poseforge_core::evaluate_base(&a.editor.project, a.editor.active_clip, time, &Default::default()).unwrap();
++    a.target = pose.global[&2].w_axis.truncate();
 +    a.set_time(time - 0.05);
 +    a.action(Action::Animation(Control::EnableMotionBezier));
 +    assert!(a.animation_overlay.path);
@@ -86,8 +89,12 @@ diff --git a/crates/app/src/animation_interaction_tests.rs b/crates/app/src/anim
 +        let history = a.editor.undo_len();
 +        let end = [start[0]+22.,start[1]-19.];
 +        for cancel in [true,false] {
-+            a.ui = a.build_ui(); a.mouse = start; a.mouse_down(MouseButton::Left);
-+            assert!(matches!(a.drag,Some(Drag::MotionKey(_))));
++            a.ui = a.build_ui();
++            assert!(a.canvas_input_at(start), "covered grip {start:?}, hit {:?}", a.ui.hit(start));
++            let hit = a.animation_overlay.pick_motion(0,2,a.view().view_projection(),a.viewport(),start,time).expect("visible control");
++            assert!(hit.grip == side);
++            a.mouse = start; a.mouse_down(MouseButton::Left);
++            assert!(matches!(a.drag,Some(Drag::MotionKey(_))), "grip at {start:?}, time {}, cancel {cancel}", a.editor.time);
 +            a.mouse_move(end);
 +            if cancel { a.action(Action::Cancel); assert_eq!(a.editor.project,converted); }
 +            else { a.mouse_up(MouseButton::Left); }

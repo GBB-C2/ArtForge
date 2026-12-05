@@ -83,13 +83,50 @@ jobs:
           path: |
             ~/.cargo/registry
             ${{ runner.temp }}/artwork-target
-          key: artwork-15-test-binaries-v3
+          key: artwork-15-test-binaries-v4
           restore-keys: |
             artwork-15-test-binaries-v2
             artwork-15-test-binaries-v1
-            artwork-15-msvc-v1
-            artwork-14-test-binaries-v1
-            artwork-14-msvc-v1
+
+      - name: Verify unchanged source before reusing compiled dependencies
+        shell: pwsh
+        run: |
+          @'
+          import hashlib, json, os
+          from pathlib import Path
+          root = Path(os.environ["ARTWORK_ROOT"])
+          target = Path(os.environ["CARGO_TARGET_DIR"])
+          exe = target / "x86_64-pc-windows-msvc/release/3d-artwork.exe"
+          changed = set(["CHANGELOG.md", "crates/app/src/app.rs", "crates/app/src/property_sections.rs", "crates/app/src/uv_editor.rs", "crates/io/src/glb.rs", "crates/io/tests/text_and_cloth.rs"])
+          outputs = {"3D-Artwork-Blender.zip", "3DArtWork.exe", "dxcompiler.dll", "dxil.dll", "SHA256SUMS.txt"}
+          files = sorted((p.relative_to(root).as_posix(), p) for p in root.rglob("*")
+                         if p.is_file() and p.relative_to(root).parts[0] != "checks" and p.name not in outputs)
+          digest = hashlib.sha256()
+          for name, path in files:
+              if name not in changed:
+                  digest.update(name.encode() + bytes(1) + hashlib.sha256(path.read_bytes()).digest())
+          if exe.is_file() and hashlib.sha256(exe.read_bytes()).hexdigest() == "3e2a812bfb97319c8a1397a44d8e7207e64048928236eb42d585ba06f7eead55" and digest.hexdigest() == "8f2cc504bc4dc98045880c77e0488b4c684562f765a0a73c6d8fe2d21a893593":
+              original = {}
+              for name, path in files:
+                  stat = path.stat()
+                  original[name] = [stat.st_atime_ns, stat.st_mtime_ns]
+                  if name in changed:
+                      os.utime(path, None)
+                  else:
+                      os.utime(path, ns=(stat.st_atime_ns, min(stat.st_mtime_ns, 1796400000000000000)))
+              (Path(os.environ["RUNNER_TEMP"]) / "artwork-times.json").write_text(json.dumps(original))
+              print("Matched the prior executable and every reused source file.", len(changed), "changed files will be rebuilt.")
+          else:
+              print("Normal Cargo dependency checks will run on all source files.")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test UV panel controls on Windows
+        shell: pwsh
+        run: |
+          Set-Location -LiteralPath $env:ARTWORK_ROOT
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p artforge --bin 3d-artwork uv_editor::tests:: -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build the native release executable
         shell: pwsh
@@ -157,7 +194,7 @@ jobs:
           cargo test --release --locked --target x86_64-pc-windows-msvc -p artforge --bin 3d-artwork --no-run
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $failures = @()
-          foreach ($suite in @('uv_editor::tests::', 'program_settings::tests::panel_tracks_follow', 'viewport33_tests::', 'workspace42_tests::', 'curve_binding_tests::', 'modifier_controls_tests::', 'camera_effect_controls::tests::', 'localization::', 'animation_overlay::tests::', 'animation_interaction_tests::', 'material_interaction_tests::node_parameter_sliders', 'material_interaction_tests::pbr_output_edits', 'runtime_polish_tests::', 'workspace26_tests::layer', 'workspace40_tests::property_rail', 'properties_tests::', 'mesh_tools_controls::tests::normal', 'light_interaction_tests::spotlight_grips_are', 'advanced_workflow_tests::modifier_preview', 'animation_graph::tests::')) {
+          foreach ($suite in @('program_settings::tests::panel_tracks_follow', 'viewport33_tests::', 'workspace42_tests::', 'curve_binding_tests::', 'modifier_controls_tests::', 'camera_effect_controls::tests::', 'localization::', 'animation_overlay::tests::', 'animation_interaction_tests::', 'material_interaction_tests::node_parameter_sliders', 'material_interaction_tests::pbr_output_edits', 'runtime_polish_tests::', 'workspace26_tests::layer', 'workspace40_tests::property_rail', 'properties_tests::', 'mesh_tools_controls::tests::normal', 'light_interaction_tests::spotlight_grips_are', 'advanced_workflow_tests::modifier_preview', 'animation_graph::tests::')) {
             cargo test --release --locked --target x86_64-pc-windows-msvc -p artforge --bin 3d-artwork $suite -- --test-threads=1
             if ($LASTEXITCODE -ne 0) { $failures += $suite }
           }
@@ -169,7 +206,21 @@ jobs:
           path: |
             ~/.cargo/registry
             ${{ runner.temp }}/artwork-target
-          key: artwork-15-test-binaries-v3
+          key: artwork-15-test-binaries-v4
+
+      - name: Restore original source dates for the archive
+        shell: pwsh
+        run: |
+          @'
+          import json, os
+          from pathlib import Path
+          times = Path(os.environ["RUNNER_TEMP"]) / "artwork-times.json"
+          if times.is_file():
+              root = Path(os.environ["ARTWORK_ROOT"])
+              for name, pair in json.loads(times.read_text()).items():
+                  os.utime(root / name, ns=tuple(pair))
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify the packaged editor renders five camera grades
         shell: pwsh

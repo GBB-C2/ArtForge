@@ -1,0 +1,1594 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,4 +1,12 @@
+ # 3D Artwork — изменения
++
++## 0.48.3 · Stability 12
++
++- Слои анимации находятся справа от шкалы времени. Панель закрывается отдельно и работает в режиме дорожек и графика.
++- Одна кнопка открывает свойства выделенного объекта и переключается на геометрию при редактировании меша или точек кривой.
++- У кривых и мешей одинаковые значки модификаторов. Включённые модификаторы видны во время редактирования, а глазик каждой строки управляет её результатом.
++- При перетаскивании ручки направления света от источника к указателю проходит серая линия.
++- Команды показа нормалей, выбора вершин или граней, длины и сквозного отображения находятся в меню «Вид» под значком глаза.
+ 
+ ## 0.48.3 · Stability 11
+ 
+diff --git a/START_HERE_RU.md b/START_HERE_RU.md
+--- a/START_HERE_RU.md
++++ b/START_HERE_RU.md
+@@ -5,6 +5,12 @@
+ Полностью распакуйте архив. Запустите **3DArtWork.exe** или **START_WINDOWS.cmd** в папке редактора. Установка Rust нужна только для самостоятельной сборки из исходников.
+ 
+ Если импорт задерживается, запустите `TRACE_IMPORT.cmd` и откройте модель. В окне запуска будет указан путь к журналу JSONL. В нём записываются чтение модели, декодирование изображений, загрузка текстур на GPU и первый показ кадра после импорта. Записи начала и окончания можно сопоставить по `pid` и `id`. Поле `elapsed_ms` показывает миллисекунды. Кнопка «Отмена» или Esc останавливает импорт.
++
++## Панели в окне редактора
++
++Выберите объект в сцене, чтобы открыть его свойства. Для меша или кривой клавиша F2 включает редактирование и открывает геометрию. Повторное нажатие завершает правку. Глазик рядом с конкретным модификатором управляет видимостью результата.
++
++В режиме анимации нажмите кнопку слоёв в начале шкалы времени. Справа появится список слоёв с настройками клипа, смешивания и веса. Чтобы показать нормали выбранного меша, откройте глазик «Вид», затем «Нормали» и включите «Направления в просмотре».
+ 
+ ## Сборка и запуск
+ 
+diff --git a/crates/app/src/advanced_workflow_tests.rs b/crates/app/src/advanced_workflow_tests.rs
+--- a/crates/app/src/advanced_workflow_tests.rs
++++ b/crates/app/src/advanced_workflow_tests.rs
+@@ -131,12 +131,6 @@
+         .iter()
+         .filter(|r| r.segment.is_some())
+         .all(|r| r.depth.is_none()));
+-    a.action(Action::Author(A::ModifierPreview));
+-    assert!(!a
+-        .evaluated_interactive()
+-        .unwrap()
+-        .modifier_meshes
+-        .contains_key(&1));
+     a.action(Action::Undo);
+     assert_eq!(a.editor.project, before);
+ }
+diff --git a/crates/app/src/animation_controls.rs b/crates/app/src/animation_controls.rs
+--- a/crates/app/src/animation_controls.rs
++++ b/crates/app/src/animation_controls.rs
+@@ -83,9 +83,10 @@
+ 
+ impl App {
+     pub(super) fn animation_dock_rect(&self) -> [f32; 4] {
+-        let r = self.timeline.dock_rect(self.width, self.workspace_height());
+-        self.animation_layers_rect()
+-            .map_or(r, |l| [r[0], l[1], r[2], r[3] + 136.])
++        self.timeline.dock_rect(self.width, self.workspace_height())
++    }
++    pub(super) fn timeline_width(&self) -> f32 {
++        self.animation_layers_rect().map_or(self.width, |r| self.width - r[2] - 8.)
+     }
+     pub(super) fn panel_bottom(&self) -> f32 {
+         if self.animation_panel_visible() {
+@@ -111,7 +112,7 @@
+         }
+     }
+     pub(super) fn timeline_geometry(&self) -> TimelineLayout<'static> {
+-        TimelineLayout::geometry(&self.timeline, self.width, self.workspace_height())
++        TimelineLayout::geometry(&self.timeline, self.timeline_width(), self.workspace_height())
+     }
+     pub(super) fn timeline_layout(&self) -> TimelineLayout<'_> {
+         TimelineLayout::new(
+@@ -119,7 +120,7 @@
+             self.editor.active_clip,
+             self.editor.selected,
+             &self.timeline,
+-            self.width,
++            self.timeline_width(),
+             self.workspace_height(),
+         )
+     }
+@@ -239,6 +240,7 @@
+             Control::GraphCanvas => { self.graph_pointer_down(); return; }
+             Control::ToggleExpanded => {
+                 self.timeline.expanded = !self.timeline.expanded;
++                if self.preferences.animation_layers_open { self.reveal_animation_layer(); }
+                 self.inspector_scroll = self.inspector_scroll.min(self.inspector_max_scroll());
+                 self.scene_scroll = self.scene_scroll.min(
+                     self.scene_rows()
+diff --git a/crates/app/src/animation_graph.rs b/crates/app/src/animation_graph.rs
+--- a/crates/app/src/animation_graph.rs
++++ b/crates/app/src/animation_graph.rs
+@@ -204,7 +204,7 @@
+     }
+ 
+     fn graph_view(&self) -> View {
+-        let [x,y,w,h] = self.timeline.dock_rect(self.width, self.workspace_height());
++        let [x,y,w,h] = self.timeline.dock_rect(self.timeline_width(), self.workspace_height());
+         let (start, span) = self.timeline.view_bounds();
+         let fps = f64::from(self.editor.project.fps.max(1));
+         View { rect: [x + 80., y + 51., (w - 100.).max(1.), (h - 92.).max(1.)],
+@@ -299,7 +299,7 @@
+     }
+ 
+     pub(super) fn draw_animation_graph(&self, u: &mut Ui) {
+-        let r = self.timeline.dock_rect(self.width, self.workspace_height());
++        let r = self.timeline.dock_rect(self.timeline_width(), self.workspace_height());
+         let p = u.palette();
+         u.panel_surface(r, p.panel);
+         let y = r[1] + 8.;
+@@ -388,7 +388,7 @@
+     }
+ 
+     pub(super) fn graph_pointer_down(&mut self) -> bool {
+-        let dock = self.timeline.dock_rect(self.width, self.workspace_height());
++        let dock = self.timeline.dock_rect(self.timeline_width(), self.workspace_height());
+         if !ui::contains(dock, self.mouse) { return false; }
+         self.animation.focused = true;
+         self.editor.playing = false;
+diff --git a/crates/app/src/animation_layers.rs b/crates/app/src/animation_layers.rs
+--- a/crates/app/src/animation_layers.rs
++++ b/crates/app/src/animation_layers.rs
+@@ -1,8 +1,7 @@
+-//! A separately collapsible layer drawer belonging to the animation dock.
++//! Animation layers occupy the right side of the timeline dock.
+ use super::*;
+ use crate::ui::StudioAction as S;
+ 
+-const VISIBLE_ROWS: usize = 3;
+ 
+ impl App {
+     pub(super) fn animation_panel_visible(&self) -> bool {
+@@ -14,7 +13,7 @@
+         }
+         self.preferences.animation_visible = true;
+         self.preferences.animation_layers_open = true;
+-        self.animation.layers_offset = self.studio.layer.saturating_sub(VISIBLE_ROWS - 1);
++        self.reveal_animation_layer();
+         self.persist_preferences();
+         self.redraw();
+     }
+@@ -22,19 +21,29 @@
+         if !self.animation_panel_visible() || !self.preferences.animation_layers_open {
+             return None;
+         }
+-        let r = self.timeline.dock_rect(self.width, self.workspace_height());
+-        Some([r[0], r[1] - 136., r[2], 128.])
++        let [left, top, width, height] = self.animation_dock_rect();
++        let sidebar = (width * 0.26).clamp(232., 360.).min(width * 0.45);
++        Some([left + width - sidebar, top, sidebar, height])
++    }
++    fn visible_layer_rows(&self) -> usize {
++        if self.timeline.expanded { 3 } else { 1 }
++    }
++    pub(super) fn reveal_animation_layer(&mut self) {
++        self.animation.layers_offset = self.animation.layers_offset
++            .clamp(self.studio.layer.saturating_sub(self.visible_layer_rows() - 1), self.studio.layer)
++            .min(self.layers_max_scroll());
+     }
+     fn layers_scrollbar(&self) -> Option<[f32; 4]> {
+-        let r = self.animation_layers_rect()?;
+-        Some([r[0] + (r[2] * 0.43).min(480.) - 18., r[1] + 36., 12., 78.])
++        let [left, top, width, _] = self.animation_layers_rect()?;
++        let (offset, height) = if self.timeline.expanded { (36., 78.) } else { (31., 78.) };
++        Some([left + width - 18., top + offset, 12., height])
+     }
+     fn layers_max_scroll(&self) -> usize {
+         self.editor
+             .project
+             .animation_layers
+             .len()
+-            .saturating_sub(VISIBLE_ROWS)
++            .saturating_sub(self.visible_layer_rows())
+     }
+     pub(super) fn animation_layers_scroll(&mut self, delta: f32) {
+         if delta.is_finite() {
+@@ -50,7 +59,7 @@
+         };
+         let max = self.layers_max_scroll();
+         let count = self.editor.project.animation_layers.len();
+-        let thumb = (r[3] * VISIBLE_ROWS as f32 / count.max(1) as f32)
++        let thumb = (r[3] * self.visible_layer_rows() as f32 / count.max(1) as f32)
+             .max(28.)
+             .min(r[3]);
+         let offset = self.animation.layers_offset.min(max);
+@@ -73,7 +82,7 @@
+         };
+         let max = self.layers_max_scroll();
+         let count = self.editor.project.animation_layers.len();
+-        let thumb = (r[3] * VISIBLE_ROWS as f32 / count.max(1) as f32)
++        let thumb = (r[3] * self.visible_layer_rows() as f32 / count.max(1) as f32)
+             .max(28.)
+             .min(r[3]);
+         self.animation.layers_offset = (value as f32
+@@ -86,122 +95,56 @@
+             return;
+         };
+         let p = u.palette();
+-        let list_width = (r[2] * 0.43).min(480.);
++        let [left, top, width, _] = r;
++        let x = left + 8.;
++        let compact = !self.timeline.expanded;
++        let inner = width - if compact { 28. } else { 16. };
++        let layers = &self.editor.project.animation_layers;
+         u.panel_surface(r, p.panel);
+-        u.quiet_button(
+-            [r[0] + 6., r[1] + 4., 24., 26.],
+-            "−",
+-            Action::ToggleAnimationLayers,
+-            false,
+-        );
+-        u.section_label(
+-            [r[0] + 36., r[1] + 10., list_width - 76., 16.],
+-            "Слои анимации",
+-            12.,
+-        );
+-        u.outline_button(
+-            [r[0] + list_width - 32., r[1] + 5., 24., 24.],
+-            "+",
+-            Action::Studio(S::LayerAdd),
+-            true,
+-        );
++        u.section_label([x, top + 8., inner - 116., 18.], "Слои анимации", 12.);
++        let controls = left + width - 116.;
++        for (i, label, action, enabled) in [
++            (0, "↑", Action::Studio(S::LayerMove(true)), self.studio.layer > 0),
++            (1, "↓", Action::Studio(S::LayerMove(false)), self.studio.layer + 1 < layers.len()),
++            (2, "+", Action::Studio(S::LayerAdd), true),
++            (3, "×", Action::ToggleAnimationLayers, true),
++        ] {
++            let rect = [controls + i as f32 * 28., top + 4., 25., 23.];
++            if enabled { u.quiet_button(rect, label, action, false); } else { u.disabled_button(rect, label); }
++        }
+         let offset = self.animation.layers_offset.min(self.layers_max_scroll());
+-        for (row, (index, layer)) in self
+-            .editor
+-            .project
+-            .animation_layers
+-            .iter()
+-            .enumerate()
+-            .skip(offset)
+-            .take(VISIBLE_ROWS)
+-            .enumerate()
+-        {
+-            let y = r[1] + 36. + row as f32 * 26.;
+-            let x = r[0] + 8.;
+-            let width = list_width - 32.;
+-            u.raw_quiet_button(
+-                [x, y, width - 82., 24.],
+-                &layer.name,
+-                Action::Studio(S::LayerSelect(index)),
+-                index == self.studio.layer,
+-            );
+-            u.eye_button(
+-                [x + width - 78., y, 24., 24.],
+-                Action::Studio(S::LayerEnabled(index)),
+-                layer.enabled,
+-            );
+-            u.quiet_button(
+-                [x + width - 52., y, 24., 24.],
+-                "S",
+-                Action::Studio(S::LayerSolo(index)),
+-                layer.solo,
+-            );
+-            u.scene_close_button(
+-                [x + width - 26., y, 24., 24.],
+-                Action::Studio(S::LayerRemove(index)),
+-            );
++        let rows = self.visible_layer_rows();
++        let list = self.layers_scrollbar().unwrap();
++        let buttons = list[0] - 80.;
++        for (row, (index, layer)) in layers.iter().enumerate().skip(offset).take(rows).enumerate() {
++            let y = list[1] + row as f32 * 26.;
++            u.raw_quiet_button([x, y, buttons - x - 3., 23.], &layer.name,
++                Action::Studio(S::LayerSelect(index)), index == self.studio.layer);
++            u.eye_button([buttons, y, 24., 23.], Action::Studio(S::LayerEnabled(index)), layer.enabled);
++            u.quiet_button([buttons + 26., y, 24., 23.], "S", Action::Studio(S::LayerSolo(index)), layer.solo);
++            u.scene_close_button([buttons + 52., y, 24., 23.], Action::Studio(S::LayerRemove(index)));
+         }
+-        if self.layers_max_scroll() > 0 {
+-            u.vertical_scrollbar(
+-                self.layers_scrollbar().unwrap(),
+-                offset as f32 / self.layers_max_scroll() as f32,
+-                VISIBLE_ROWS as f32 / self.editor.project.animation_layers.len() as f32,
+-                Action::AnimationLayersScroll,
+-            );
++        let max = self.layers_max_scroll();
++        if max > 0 {
++            u.vertical_scrollbar(list, offset as f32 / max as f32, rows as f32 / layers.len() as f32, Action::AnimationLayersScroll);
+         }
+-        let x = r[0] + list_width + 12.;
+-        let width = r[2] - list_width - 24.;
+-        u.rect([x - 6., r[1] + 8., 1., r[3] - 16.], p.border);
+-        if let Some(layer) = self.editor.project.animation_layers.get(self.studio.layer) {
+-            u.raw_fitted_label([x, r[1] + 11., width - 72., 16.], &layer.name, 11., p.muted);
+-            for (dx, label, up, enabled) in [
+-                (56., "↑", true, self.studio.layer > 0),
+-                (
+-                    26.,
+-                    "↓",
+-                    false,
+-                    self.studio.layer + 1 < self.editor.project.animation_layers.len(),
+-                ),
+-            ] {
+-                u.outline_button(
+-                    [x + width - dx, r[1] + 5., 24., 24.],
+-                    label,
+-                    Action::Studio(S::LayerMove(up)),
+-                    enabled,
+-                );
++        if let Some(layer) = layers.get(self.studio.layer) {
++            let y = top + if compact { 57. } else { 151. };
++            if !compact {
++                u.rect([x, top + 119., inner, 1.], p.border);
++                u.raw_fitted_label([x, top + 129., inner, 16.], &layer.name, 11., p.muted);
+             }
+-            let clip = self
+-                .editor
+-                .project
+-                .clips
+-                .get(layer.clip)
++            let clip = self.editor.project.clips.get(layer.clip)
+                 .map(|c| std::borrow::Cow::Borrowed(c.name.as_str()))
+                 .unwrap_or_else(|| u.language.text("Клип удалён"));
+-            let half = (width - 8.) * 0.5;
+-            u.button(
+-                [x, r[1] + 36., half, 28.],
+-                &format!("Клип: {clip}"),
+-                Action::Studio(S::LayerClip),
+-                false,
+-            );
+-            u.button(
+-                [x + half + 8., r[1] + 36., half, 28.],
+-                if layer.additive {
+-                    "Сложение"
+-                } else {
+-                    "Замещение"
+-                },
+-                Action::Studio(S::LayerBlend),
+-                layer.additive,
+-            );
+-            self.studio_number(u, x, r[1] + 70., width, 60);
++            let half = (inner - 6.) * 0.5;
++            let h = if compact { 23. } else { 28. };
++            u.button([x, y, half, h], &format!("Клип: {clip}"), Action::Studio(S::LayerClip), false);
++            u.button([x + half + 6., y, half, h], if layer.additive { "Сложение" } else { "Замещение" },
++                Action::Studio(S::LayerBlend), layer.additive);
++            self.studio_number(u, x, if compact { top + 72. } else { top + 184. }, inner, 60);
+         } else {
+-            u.fitted_label(
+-                [x, r[1] + 47., width, 40.],
+-                "Добавьте слой, чтобы смешивать анимационные клипы.",
+-                12.,
+-                p.muted,
+-            );
++            u.fitted_label([x, top + 38., inner, 40.], "Добавьте слой, чтобы смешивать анимационные клипы.", 12., p.muted);
+         }
+     }
+ }
+diff --git a/crates/app/src/animation_timeline.rs b/crates/app/src/animation_timeline.rs
+--- a/crates/app/src/animation_timeline.rs
++++ b/crates/app/src/animation_timeline.rs
+@@ -643,16 +643,18 @@
+     let p = u.palette();
+     let [left, top, width, _] = layout.rect;
+     u.panel_surface(layout.rect, p.panel);
++    let density = (width / 1060.).min(1.);
++    let fit = |logical: f32| logical * density;
+     let mut x = left + 8.;
+     let y = top + 8.;
+     u.quiet_icon_button(
+-        [x, y, 32., 28.],
++        [x, y, fit(32.), 28.],
+         "",
+         Action::ToggleAnimationLayers,
+         options.layers_open,
+         Icon::Sequence,
+     );
+-    x += 38.;
++    x += fit(38.);
+     let button = |u: &mut Ui,
+                   x: &mut f32,
+                   width: f32,
+@@ -661,7 +663,7 @@
+                   active: bool,
+                   enabled: bool,
+                   y: f32| {
+-        let rect = [*x, y, width, 28.];
++        let rect = [*x, y, fit(width), 28.];
+         let toggle = matches!(
+             control,
+             C::AutoKey
+@@ -707,7 +709,7 @@
+         } else {
+             u.disabled_button(rect, label);
+         }
+-        *x += width + 6.;
++        *x += fit(width + 6.);
+     };
+     button(
+         u,
+@@ -781,11 +783,11 @@
+     let language = u.language;
+     let caption_width = |text: &str, minimum: f32| {
+         let measured: f32 = language.text(text).chars().map(|c| crate::ui::character_advance(c,10.)).sum();
+-        minimum.max(measured + 6.)
++        minimum.max((measured + 6.) / density)
+     };
+     let frame_width = caption_width("Кадр", 32.);
+     let end_width = caption_width("Конец", 40.);
+-    let clip_width = (width - 16. - 928. - (frame_width - 32.) - (end_width - 40.)).max(68.);
++    let clip_width = ((width - 16.) / density - 928. - (frame_width - 32.) - (end_width - 40.)).max(68.);
+     button(
+         u,
+         &mut x,
+@@ -798,18 +800,18 @@
+     );
+     u.label(x, y + 8., "Кадр", 10., p.muted);
+     u.field(
+-        [x + frame_width, y, 68., 28.],
++        [x + fit(frame_width), y, fit(68.), 28.],
+         &frame_label(current_time * project.fps as f64),
+         action(C::CurrentFrame),
+     );
+-    x += frame_width + 74.;
++    x += fit(frame_width + 74.);
+     u.label(x, y + 8., "Конец", 10., p.muted);
+     u.field(
+-        [x + end_width, y, 64., 28.],
++        [x + fit(end_width), y, fit(64.), 28.],
+         &project_end_frame(project).to_string(),
+         action(C::ProjectEnd),
+     );
+-    x += end_width + 70.;
++    x += fit(end_width + 70.);
+     button(u, &mut x, 26., "−", C::ZoomOut, false, true, y);
+     button(u, &mut x, 26., "+", C::ZoomIn, false, true, y);
+     button(u, &mut x, 56., "Весь", C::Fit, false, true, y);
+@@ -844,11 +846,11 @@
+             let label_width = caption_width(label,label_width);
+             u.label(x, y + 8., label, 10., p.muted);
+             u.field(
+-                [x + label_width, y, 62., 28.],
++                [x + fit(label_width), y, fit(62.), 28.],
+                 &frame_label(value),
+                 action(control),
+             );
+-            x += label_width + 70.;
++            x += fit(label_width + 70.);
+         }
+         button(
+             u,
+@@ -863,11 +865,11 @@
+         let speed_width = caption_width("Скорость", 56.);
+         u.label(x, y + 8., "Скорость", 10., p.muted);
+         u.field(
+-            [x + speed_width, y, 52., 28.],
++            [x + fit(speed_width), y, fit(52.), 28.],
+             &format!("{:.2}", options.playback_speed),
+             action(C::Speed),
+         );
+-        x += speed_width + 60.;
++        x += fit(speed_width + 60.);
+         button(
+             u,
+             &mut x,
+@@ -881,11 +883,11 @@
+         let step_width = caption_width("Шаг", 27.);
+         u.label(x, y + 8., "Шаг", 10., p.muted);
+         u.field(
+-            [x + step_width, y, 48., 28.],
++            [x + fit(step_width), y, fit(48.), 28.],
+             &options.ghost_step_frames.to_string(),
+             action(C::EditGhostStep),
+         );
+-        x += step_width + 56.;
++        x += fit(step_width + 56.);
+         button(
+             u,
+             &mut x,
+@@ -1164,7 +1166,7 @@
+             button(u, &mut x, width, label, control, false, enabled, y);
+         }
+         u.label(x + 4., y + 9., "Каналы:", 10., p.muted);
+-        x += 58.;
++        x += fit(58.);
+         let interpolation = selected_interpolation(project, active_clip, &selected);
+         for (index, label, width) in [(0, "Ступени", 80.), (1, "Линейно", 84.), (2, "Плавно", 76.)]
+         {
+diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
+--- a/crates/app/src/app.rs
++++ b/crates/app/src/app.rs
+@@ -1109,8 +1109,8 @@
+                     1790.
+                 } else if self.selected_camera_id().is_some() {
+                     self.camera_panel_bottom()
+-                } else if let Some((_, curve)) = self.selected_curve() {
+-                    self.curve_cards_shift() + curve.geometry.map_or(if curve.has_mesh_output() {950.} else {908.}, |g| if g.profile == poseforge_core::CurveProfile::Tube { 1130. } else { 1038. })
++                } else if self.selected_curve().is_some() {
++                    574.
+                 } else if self.editor.selected.and_then(|id| self.editor.project.node(id)).is_some_and(|n| n.mesh.is_some()) { self.object_shape_bottom().unwrap_or(602.) }
+                 else { 526. }
+             }
+@@ -2947,7 +2947,8 @@
+             && !matches!(
+                 a,
+                 Action::ToggleProjectMenu
+-                    | Action::ToggleViewMenu | Action::ToggleGrid | Action::ToggleGridSettings
++                    | Action::ToggleViewMenu | Action::ViewNormals | Action::ToggleGrid | Action::ToggleGridSettings
++                    | Action::Normal(ui::NormalAction::Show | ui::NormalAction::Display(_) | ui::NormalAction::AutoLength | ui::NormalAction::XRay)
+                     | Action::ToggleBodyMenu
+                     | Action::Slide(..)
+                     | Action::Cancel
+@@ -3212,6 +3213,7 @@
+                 self.persist_preferences();
+                 self.redraw();
+             }
++            Action::ViewNormals => { self.menu = Some(crate::chrome::Menu::Normals); }
+             Action::ToggleProjectMenu | Action::ToggleViewMenu | Action::ToggleBodyMenu => {
+                 let menu = match a {
+                     Action::ToggleProjectMenu => crate::chrome::Menu::Project,
+@@ -3525,6 +3527,9 @@
+                 self.scene_tools.folder_selected = false;
+                 self.editor.playing = false;
+                 self.authoring.editing = None;
++                self.curves.edit_points = false;
++                self.curves.drawing = false;
++                if self.surface.tab == 7 { self.set_properties_tab(0); }
+                 self.authoring.vertices.clear();
+                 self.authoring.edges.clear();
+                 self.authoring.faces.clear();
+@@ -4634,6 +4639,7 @@
+         self.start_pending_modeling_preview();
+     }
+     fn build_ui(&mut self) -> Ui {
++        if matches!(self.surface.tab, 0 | 7) && self.surface.tab != self.object_geometry_tab() { self.set_properties_tab(0); }
+         if self.surface.tab == 1 && !self.material_tab_available() || self.surface.tab == 8 && !self.modifier_tab_available() || self.surface.tab==17 && !self.has_morph_panel() { self.set_properties_tab(0); }
+         self.prune_path_edit();
+         if self.camera_view.is_some_and(|id| {
+@@ -5084,7 +5090,7 @@
+         self.draw_performance(&mut u);
+         self.draw_report_dock(&mut u);
+         if let Some(menu) = self.menu {
+-            crate::chrome::draw_menu(
++            let panel = crate::chrome::draw_menu(
+                 &mut u,
+                 [w, h],
+                 [v[0], v[1], self.navigation_right() + 12., v[3]],
+@@ -5095,6 +5101,7 @@
+                 self.view().orthographic.is_some(),
+                 &self.preferences,
+             );
++            if menu == crate::chrome::Menu::Normals { self.draw_normal_display(&mut u, panel); }
+         }
+         self.draw_node_editor(&mut u);
+         if let Some(dialog) = &self.dialog {
+@@ -5987,12 +5994,7 @@
+             let surface_owner=self.authoring.editing.filter(|&id| sampled.node(id)
+                 .is_some_and(|n| n.modifiers.iter().any(|m|m.enabled && m.surface_effect().is_some())));
+             if let Some(owner)=surface_owner {
+-                let frame=if self.authoring.preview_modifiers {
+-                    self.procedural.surfaces.update(&sampled,&eval.global,owner,self.editor.time,self.window.as_ref())
+-                } else {
+-                    self.procedural.surfaces.clear();
+-                    Ok(Default::default())
+-                };
++                let frame = self.procedural.surfaces.update(&sampled, &eval.global, owner, self.editor.time, self.window.as_ref());
+                 // This owner is evaluated by the edit worker. Other objects and flowers
+                 // still go through the renderer, including shadow and material passes.
+                 let project=sampled.to_mut();
+diff --git a/crates/app/src/authoring_controls.rs b/crates/app/src/authoring_controls.rs
+--- a/crates/app/src/authoring_controls.rs
++++ b/crates/app/src/authoring_controls.rs
+@@ -17,7 +17,6 @@
+     pub bridge_segments: u32,
+     pub bridge_twist: i32,
+     pub bridge_smooth: f32,
+-    pub preview_modifiers: bool,
+     pub repair_kind:u8,
+     pub knife_snap:bool,
+     pub knife_angle:u8,
+@@ -55,7 +54,6 @@
+             bridge_segments: 1,
+             bridge_twist:0,
+             bridge_smooth:0.,
+-            preview_modifiers:true,
+             repair_kind:0,
+             knife_snap:true,
+             knife_angle:0,
+@@ -320,7 +318,7 @@
+             return;
+         }
+         match command {
+-            A::LoopBatchGrip | A::FaceHeight(_) | A::KnifePoint(_) | A::SessionGrip | A::DensityMode(_) | A::SimplifyRatio | A::Mirror | A::MirrorAxis(_) | A::MirrorField(_) | A::MirrorMerge | A::FaceToolMode(_) | A::SnapMode(_) | A::SnapStep | A::SnapToggle | A::SnapGridStep(_) | A::ModifierPreview | A::BridgeTwist | A::BridgeSmooth | A::FillHoles | A::Triangulate | A::Separate | A::RepairMode(_) | A::SelectIssue | A::RepairIssue | A::KnifeSnap | A::KnifeCloseGap | A::KnifeAngle(_)
++            A::LoopBatchGrip | A::FaceHeight(_) | A::KnifePoint(_) | A::SessionGrip | A::DensityMode(_) | A::SimplifyRatio | A::Mirror | A::MirrorAxis(_) | A::MirrorField(_) | A::MirrorMerge | A::FaceToolMode(_) | A::SnapMode(_) | A::SnapStep | A::SnapToggle | A::SnapGridStep(_) | A::BridgeTwist | A::BridgeSmooth | A::FillHoles | A::Triangulate | A::Separate | A::RepairMode(_) | A::SelectIssue | A::RepairIssue | A::KnifeSnap | A::KnifeCloseGap | A::KnifeAngle(_)
+             | A::Knife
+             | A::KnifeAccept
+             | A::KnifeCancel
+@@ -363,6 +361,9 @@
+             | A::LoopPosition
+             | A::LoopCut => unreachable!(),
+             A::Paint | A::PaintJoint(_) | A::PaintRadius | A::PaintStrength => {}
++            A::ToggleEdit if self.selected_curve().is_some() => {
++                self.curve_action(ui::CurveAction::EditPoints);
++            }
+             A::ToggleEdit => {
+                 self.weights.target = None;
+                 self.authoring.modeling_tool = None;
+@@ -370,6 +371,7 @@
+                     self.authoring.vertices.clear();
+                     self.authoring.edges.clear();
+                     self.authoring.faces.clear();
++                    if self.surface.tab == 7 { self.set_properties_tab(0); }
+                     self.status = "Сцена · выбор объектов".into();
+                     return;
+                 }
+@@ -404,6 +406,11 @@
+                 self.status =
+                     "Сетка: щелчок — выбор, Shift — добавить; тяните выделение. F2 — завершить."
+                         .into();
++            }
++            A::SelectMode(mode) if self.selected_curve().is_some() => {
++                if mode == ui::MeshSelection::Vertex && !self.curves.edit_points {
++                    self.curve_action(ui::CurveAction::EditPoints);
++                }
+             }
+             A::SelectMode(mode) => {
+                 if self.authoring.editing.is_none() {
+@@ -1163,7 +1170,7 @@
+                 clip.z / clip.w
+             })
+             .collect();
+-        let cage_preview=!preview&&self.authoring.preview_modifiers&&self.editor.project.node(id).is_some_and(|n|n.modifiers.iter().any(|m|m.enabled));
++        let cage_preview=!preview&&self.editor.project.node(id).is_some_and(|n|n.modifiers.iter().any(|m|m.enabled));
+         let edge_depth = |a: usize, b: usize| {
+             (!cage_preview&&(preview || !self.authoring.xray)).then_some([depths[a], depths[b]])
+         };
+diff --git a/crates/app/src/chrome.rs b/crates/app/src/chrome.rs
+--- a/crates/app/src/chrome.rs
++++ b/crates/app/src/chrome.rs
+@@ -9,6 +9,7 @@
+ pub enum Menu {
+     Project,
+     View,
++    Normals,
+     Body,
+ }
+ 
+@@ -24,9 +25,9 @@
+     selected: Option<u64>,
+     orthographic: bool,
+     prefs: &Preferences,
+-) {
++) -> [f32; 4] {
+     let mut panel = menu_rect(size, viewport, menu, prefs.grid_expanded);
+-    if menu == Menu::View {
++    if matches!(menu, Menu::View | Menu::Normals) {
+         if let Some(anchor) = u
+             .hits
+             .iter()
+@@ -43,19 +44,22 @@
+     match menu {
+         Menu::Project => project_menu(u, panel, project),
+         Menu::View => view_menu(u, panel, orthographic, prefs),
++        Menu::Normals => heading(u, panel, "Нормали"),
+         Menu::Body => body_menu(u, panel, project, profile, selected),
+     }
++    panel
+ }
+ 
+ fn menu_rect(size: [f32; 2], viewport: [f32; 4], menu: Menu, grid_expanded: bool) -> [f32; 4] {
+     let [width, height] = match menu {
+         Menu::Project => [(size[0]-24.).clamp(260., 448.), (size[1]-24.).clamp(274., 388.)],
+-        Menu::View => [288., (if grid_expanded { 423_f32 } else { 349. }).min((size[1] - 24.).max(280.))],
++        Menu::View => [288., (if grid_expanded { 460_f32 } else { 386. }).min((size[1] - 24.).max(280.))],
++        Menu::Normals => [288., 267.],
+         Menu::Body => [288., 382.],
+     };
+     let (requested_x, requested_y) = match menu {
+         Menu::Project => (12., 58.),
+-        Menu::View => (viewport[0] + viewport[2] - 300., viewport[1] + 156.),
++        Menu::View | Menu::Normals => (viewport[0] + viewport[2] - 300., viewport[1] + 156.),
+         Menu::Body => {
+             let right = (viewport[0] + viewport[2] - width - 12.).max(viewport[0] + 12.);
+             (f32::min(viewport[0] + 116., right), viewport[1] + 12.)
+@@ -151,7 +155,7 @@
+     let [x, y, width, height] = panel;
+     heading(u, panel, "Вид");
+     let extra = if prefs.grid_expanded { 2 } else { 0 };
+-    let gap = ((height - 53.) / (9 + extra) as f32).min(37.);
++    let gap = ((height - 53.) / (10 + extra) as f32).min(37.);
+     let h = (gap - 3.).min(32.);
+     let row = |i: usize| [x + 12., y + 48. + i as f32 * gap, width - 24., h];
+     let [rx,ry,rw,rh]=row(0);
+@@ -176,6 +180,7 @@
+     u.checkbox(row(6+extra), "Отображать задние грани", Action::ToggleBackfaces, prefs.show_backfaces);
+     u.button(row(7+extra), "Сохранить ракурс…", Action::CameraTool(crate::ui::CameraTool::SaveView), false);
+     u.button(row(8+extra), "Сохранённые ракурсы…", Action::DropdownOpen(crate::ui::DropdownKind::SavedViews), false);
++    u.icon_button(row(9+extra), "Нормали", Action::ViewNormals, false, Icon::Normals);
+ }
+ 
+ fn body_menu(
+diff --git a/crates/app/src/curve_binding_tests.rs b/crates/app/src/curve_binding_tests.rs
+--- a/crates/app/src/curve_binding_tests.rs
++++ b/crates/app/src/curve_binding_tests.rs
+@@ -39,7 +39,8 @@
+     let mut popup=Ui::new(1.);
+     a.draw_curve_creation_panel(&mut popup,[60.,75.,300.,700.]);
+     let mut inspector=Ui::new(1.);
+-    a.draw_curve_properties(&mut inspector,60.,300.);
++    a.curve_action(C::EditPoints);
++    a.draw_authoring_panel(&mut inspector,60.,300.);
+     assert!(popup.action_point(&radius).is_some() && inspector.action_point(&radius).is_some());
+     let original=a.editor.project.clone();
+     a.apply_field_value(radius.clone(),"2,5").unwrap();
+diff --git a/crates/app/src/curve_controls.rs b/crates/app/src/curve_controls.rs
+--- a/crates/app/src/curve_controls.rs
++++ b/crates/app/src/curve_controls.rs
+@@ -69,11 +69,13 @@
+         if let Some(id) = self.result(result) { self.select_new_curve(id); }
+     }
+     fn select_new_curve(&mut self, id: u64) {
+-        let geometry_tab=self.surface.tab==7;
++        let geometry_tab = self.surface.tab == 7 && self.object_geometry_tab() == 7;
+         self.editor.mode = EditorMode::Scene; self.editor.playing = false;
+         self.authoring = Default::default(); self.primitive_panel = None;
+-        self.curves = CurveState { edit_points: true, ..Default::default() };
+-        self.action(Action::Select(id)); self.set_properties_tab(if geometry_tab {7} else {0});
++        self.curves = CurveState::default();
++        self.action(Action::Select(id));
++        self.curves.edit_points = geometry_tab;
++        self.set_properties_tab(0);
+         self.preferences.right_panel = true; self.tool = Tool::Move;
+         self.primitive_panel = (!geometry_tab).then_some(id); self.primitive_collapsed = false;
+         self.invalidate_geometry();
+@@ -85,10 +87,11 @@
+         if let C::Create(index) = action { self.create_curve(index as usize); return; }
+         if action == C::Draw {
+             self.primitive_panel = None;
+-            if self.surface.tab!=7 {self.set_properties_tab(0);} self.clear_light_selection();
++            self.clear_light_selection();
+             self.focus_pick = None; self.light_aim = None; self.weights = Default::default();
+             self.curves.drawing = !self.curves.drawing;
+             self.authoring = Default::default(); self.editor.mode = EditorMode::Scene;
++            self.set_properties_tab(0);
+             self.status = "Рисование кривой: тяните ЛКМ в просмотре · плоскость текущего вида · Esc — отмена".into();
+             return;
+         }
+@@ -118,7 +121,13 @@
+         self.curves.point = self.curves.point.min(curve.points.len() - 1);
+         let point = self.curves.point;
+         match action {
+-            C::EditPoints => { self.curves.edit_points = !self.curves.edit_points; if self.surface.tab!=7 {self.set_properties_tab(0);} return; }
++            C::EditPoints => {
++                self.editor.mode = EditorMode::Scene;
++                self.curves.edit_points = !self.curves.edit_points;
++                self.curves.drawing = false;
++                self.set_properties_tab(0);
++                return;
++            }
+             C::Point(step) => { self.curves.point = (point as isize + step as isize).rem_euclid(curve.points.len() as isize) as usize; return; }
+             C::Field(field) => {
+                 if let Some((value, _, _, _)) = self.curve_field(field) { self.input(Action::Curve(action), ui::number_caption(value as f64)); }
+@@ -315,11 +324,6 @@
+         self.set_route_scroll(owner,list,next);
+         self.redraw();
+         true
+-    }
+-
+-    pub(super) fn curve_cards_shift(&self) -> f32 {
+-        self.selected_curve().map_or(0., |(id, curve)| self.point_cards_height(id, curve) - 90.
+-            + if curve.circle_radius().is_some() {50.} else {0.})
+     }
+ 
+     pub(super) fn draw_point_cards(&self, u: &mut Ui, x: f32, top: f32, w: f32, id: u64, curve: &CurveData) {
+@@ -442,44 +446,36 @@
+         true
+     }
+     pub(super) fn draw_curve_properties(&self, u: &mut Ui, rx: f32, rw: f32) {
+-        let Some((id, c)) = self.selected_curve() else { return; }; let x = rx + 16.; let w = rw - 32.;
+-        u.checkbox([x, 534., w - 34., 28.], "Редактировать точки в сцене", Action::Curve(C::EditPoints), self.curves.edit_points);
+-        u.quiet_icon_button([x + w - 28., 534., 28., 28.], "", Action::Primitive(ui::PrimitiveAction::Open), false, Icon::Settings);
+-        for (i, (label, kind)) in [("Ломаная", I::Polyline), ("Плавная", I::Smooth), ("Безье", I::Bezier)].into_iter().enumerate() {
+-            u.quiet_button([x + i as f32 * (w + 4.) / 3., 572., (w - 8.) / 3., 28.], label, Action::Curve(C::Interpolation(i as u8)), c.interpolation == kind);
+-        }
+-        let circle=self.draw_circle_radius(u,[x,610.,w,44.],c);
+-        self.draw_point_cards(u,x,614.+if circle {50.}else{0.},w,id,c);
+-        let shift = self.curve_cards_shift();
+-        u.number_field([x, 714. + shift, w, 44.], "Детализация", c.resolution as f64, Action::Curve(C::Field(3)), SliderRange::new(1., 64., 1.));
++        u.quiet_icon_button([rx + 16., 534., rw - 32., 28.], "Редактировать точки в сцене",
++            Action::Curve(C::EditPoints), false, Icon::Vertex);
++    }
++
++    pub(super) fn draw_curve_edit_settings(&self, u: &mut Ui, x: f32, mut y: f32, w: f32, c: &CurveData) {
++        if self.draw_circle_radius(u, [x, y, w, 36.], c) { y += 42.; }
++        u.number_field([x, y, w, 36.], "Детализация", c.resolution as f64,
++            Action::Curve(C::Field(3)), SliderRange::new(1., 64., 1.));
++        y += 42.;
+         let half = (w - 6.) * 0.5;
+-        let cubic=c.interpolation==I::Bezier;
+-        for (i, label, action, enabled) in [(0, "+ Точка", C::AddPoint, c.points.len()+if cubic {3}else{1}<=poseforge_core::MAX_CURVE_POINTS),
+-            (1, "Удалить точку", C::DeletePoint, c.points.len()>if cubic {if c.closed{7}else{4}}else if c.closed{3}else{2})] {
+-            let r = [x + i as f32 * (half + 6.), 772. + shift, half, 28.];
+-            if enabled { u.quiet_button(r, label, Action::Curve(action), false); } else { u.disabled_button(r, label); }
+-        }
+-        u.checkbox([x, 812. + shift, w, 28.], "Замкнуть кривую", Action::Curve(C::Closed), c.closed);
+         if let Some(g) = c.geometry {
+             for (i, label) in ["Трубка", "Лента"].into_iter().enumerate() {
+-                u.quiet_icon_button([x + i as f32 * (half + 6.), 858. + shift, half, 30.], label, Action::Curve(C::Profile(i as u8)),
++                u.quiet_icon_button([x + i as f32 * (half + 6.), y, half, 30.], label, Action::Curve(C::Profile(i as u8)),
+                     (i == 0) == (g.profile == CurveProfile::Tube), if i == 0 { Icon::CurveCircle } else { Icon::Plane });
+             }
+-            u.number_field([x, 902. + shift, if g.profile == CurveProfile::Ribbon {half} else {w}, 44.], "Радиус, м", g.radius as f64, Action::Curve(C::Field(4)), SliderRange::new(0.001, 2., 0.001));
++            u.number_field([x, y + 44., if g.profile == CurveProfile::Ribbon {half} else {w}, 44.], "Радиус, м", g.radius as f64, Action::Curve(C::Field(4)), SliderRange::new(0.001, 2., 0.001));
+             if g.profile == CurveProfile::Ribbon {
+-                u.number_field([x + half + 6., 902. + shift, half, 44.], "Вращение, °", g.rotation as f64,
++                u.number_field([x + half + 6., y + 44., half, 44.], "Вращение, °", g.rotation as f64,
+                     Action::Curve(C::Field(6)), SliderRange::new(-180.,180.,1.));
+             }
+             if g.profile == CurveProfile::Tube {
+-                u.number_field([x, 952. + shift, w, 44.], "Стороны сечения", g.sides as f64, Action::Curve(C::Field(5)), SliderRange::new(3., 32., 1.));
+-                u.checkbox([x, 1006. + shift, w, 28.], "Закрыть торцы", Action::Curve(C::Caps), g.caps);
+-            }
+-            let tail = if g.profile == CurveProfile::Tube { 1044. } else { 952. } + shift;
++                u.number_field([x, y + 94., w, 44.], "Стороны сечения", g.sides as f64, Action::Curve(C::Field(5)), SliderRange::new(3., 32., 1.));
++                u.checkbox([x, y + 148., w, 28.], "Закрыть торцы", Action::Curve(C::Caps), g.caps);
++            }
++            let tail = y + if g.profile == CurveProfile::Tube { 186. } else { 94. };
+             u.quiet_button([x, tail, w, 28.], "Убрать геометрию", Action::Curve(C::RemoveGeometry), false);
+             u.icon_button([x, tail + 40., w, 30.], "Преобразовать в меш", Action::Curve(C::Convert), false, Icon::Grid);
+         } else {
+-            u.icon_button([x,858.+shift,w,32.],"Добавить геометрию",Action::Curve(C::AddGeometry),false,Icon::CurveGeometry);
+-            if c.has_mesh_output() { u.icon_button([x,898.+shift,w,30.],"Преобразовать в меш",Action::Curve(C::Convert),false,Icon::Object); }
++            u.icon_button([x,y,w,32.],"Добавить геометрию",Action::Curve(C::AddGeometry),false,Icon::CurveGeometry);
++            if c.has_mesh_output() { u.icon_button([x,y + 40.,w,30.],"Преобразовать в меш",Action::Curve(C::Convert),false,Icon::Object); }
+         }
+     }
+     pub(super) fn curve_pointer_down(&mut self) -> bool {
+@@ -492,7 +488,7 @@
+                 self.drag_button = Some(MouseButton::Left);
+             } return true;
+         }
+-        if self.curves.edit_points {
++        if self.curves.edit_points || self.primitive_panel == self.editor.selected {
+             if let Some((id, curve)) = self.selected_curve().filter(|(id, _)| self.node_selectable(*id)) {
+                 let original = curve.clone();
+                 let model = self.evaluated_interactive().ok().and_then(|e| e.global.get(&id).copied()).unwrap_or(Mat4::IDENTITY);
+@@ -604,7 +600,7 @@
+                 line(u, model.transform_point3(pair[0]), model.transform_point3(pair[1]), if selected || path { palette.accent } else { palette.text }, if selected || path { 2. } else { 1.5 });
+             }
+             budget = budget.saturating_sub(points.len());
+-            if selected && self.curves.edit_points {
++            if selected && (self.curves.edit_points || self.primitive_panel == Some(node.id)) {
+                 if curve.interpolation == I::Bezier {
+                     for segment in curve.points.windows(4).step_by(3) {
+                         for (a, b) in [(segment[0], segment[1]), (segment[2], segment[3])] { line(u, model.transform_point3(Vec3::from_array(a)), model.transform_point3(Vec3::from_array(b)), palette.muted, 1.); }
+diff --git a/crates/app/src/curve_tools.rs b/crates/app/src/curve_tools.rs
+--- a/crates/app/src/curve_tools.rs
++++ b/crates/app/src/curve_tools.rs
+@@ -288,6 +288,9 @@
+         }
+         let list_y = 337.+extra;
+         self.draw_point_cards(u,x,list_y,w,owner,c);
+-        button(u,[x,list_y+self.point_cards_height(owner,c)+6.,w,26.],"Нарисовать кривую",C::Draw,Icon::DrawCurve,true,self.curves.drawing);
++        let y = list_y + self.point_cards_height(owner,c) + 6.;
++        button(u,[x,y,half,26.],"+ Точка",C::AddPoint,Icon::Vertex,n + if cubic {3} else {1} <= poseforge_core::MAX_CURVE_POINTS,false);
++        button(u,[x+half+4.,y,half,26.],"Нарисовать кривую",C::Draw,Icon::DrawCurve,true,self.curves.drawing);
++        self.draw_curve_edit_settings(u,x,y+44.,w,c);
+     }
+ }
+diff --git a/crates/app/src/icons.rs b/crates/app/src/icons.rs
+--- a/crates/app/src/icons.rs
++++ b/crates/app/src/icons.rs
+@@ -57,7 +57,7 @@
+     Hand,
+     Fracture,
+     AxisSpace,
+-    Curve, CurveModifiers, CurveGeometry, SplitTone,
++    Curve, CurveGeometry, SplitTone,
+     CurveCircle,
+     Library,
+     Move,
+@@ -255,12 +255,6 @@
+                 geometry.closed(&[[2.,10.],[7.,7.],[12.,10.],[12.,16.],[7.,19.],[2.,16.]]);
+                 geometry.path(&[[7.,7.],[15.,3.],[20.,6.],[20.,12.],[12.,16.]]);
+                 geometry.path(&[[12.,10.],[20.,6.]]);
+-            }
+-            Self::CurveModifiers => {
+-                geometry.path(&[[2.,16.],[5.,16.],[8.,14.],[11.,9.],[14.,7.],[21.,7.]]);
+-                geometry.circle([7.,14.5], 2.3);
+-                geometry.path(&[[3.,21.],[21.,21.]]);
+-                geometry.closed(&[[14.,18.5],[17.5,18.5],[17.5,23.],[14.,23.]]);
+             }
+             Self::SplitTone => {
+                 geometry.circle([12.,12.], 9.);
+diff --git a/crates/app/src/light_controls.rs b/crates/app/src/light_controls.rs
+--- a/crates/app/src/light_controls.rs
++++ b/crates/app/src/light_controls.rs
+@@ -322,6 +322,8 @@
+             ),
+         };
+         self.uv_action(ui::UvAction::Close);
++        self.curves.edit_points = false;
++        self.curves.drawing = false;
+         self.authoring.editing = None;
+         self.scene_tools.selected.clear();
+         self.scene_tools.selected_lights.clear();
+diff --git a/crates/app/src/light_interaction_tests.rs b/crates/app/src/light_interaction_tests.rs
+--- a/crates/app/src/light_interaction_tests.rs
++++ b/crates/app/src/light_interaction_tests.rs
+@@ -80,12 +80,21 @@
+                     .find(|(g, _)| *g == grip)
+                     .unwrap()
+                     .1;
++                let has_guide = |app: &App| {
++                    let mut ui = Ui::new(scale);
++                    app.draw_light_shape_handles(&mut ui);
++                    ui.rects.iter().any(|r| r.color == [0.62, 0.62, 0.62, 1.] && r.segment.is_some_and(|s|
++                        (s[2] - app.mouse[0] * scale).abs() < 0.01 && (s[3] - app.mouse[1] * scale).abs() < 0.01))
++                };
+                 let original = app.editor.project.clone();
+                 app.mouse_move(point);
++                assert!(!has_guide(&app));
+                 app.mouse_down(MouseButton::Left);
+                 assert!(matches!(app.drag, Some(Drag::LightShape(_))), "{grip:?}");
++                assert_eq!(has_guide(&app), grip == LightGrip::Direction);
+                 app.mouse_move(point);
+                 app.mouse_up(MouseButton::Left);
++                assert!(!has_guide(&app));
+                 assert_eq!(
+                     app.editor.project, original,
+                     "grabbing without motion is exact"
+diff --git a/crates/app/src/light_shape_controls.rs b/crates/app/src/light_shape_controls.rs
+--- a/crates/app/src/light_shape_controls.rs
++++ b/crates/app/src/light_shape_controls.rs
+@@ -276,7 +276,8 @@
+     }
+     pub(super) fn draw_light_shape_handles(&self, u: &mut Ui) {
+         let handles = self.light_shape_handles();
+-        if handles.is_empty() {
++        let aiming = matches!(&self.drag, Some(Drag::LightShape(d)) if d.grip == LightGrip::Direction && Some(d.index) == self.active_light_index());
++        if handles.is_empty() && !aiming {
+             return;
+         }
+         let Some(index) = self.active_light_index() else {
+@@ -302,7 +303,9 @@
+             }
+         };
+         let handle_color = p.slider;
+-        line(u, light.position, shape.tip(), handle_color);
++        if !aiming {
++            line(u, light.position, shape.tip(), handle_color);
++        }
+         if light.kind == LightKind::Spot {
+             let up = shape.direction.cross(shape.radial).normalize();
+             for (angle, color) in [
+@@ -325,6 +328,11 @@
+                 }
+             }
+         }
++        if aiming {
++            if let Some(origin) = Self::project_with_matrix(matrix, viewport, light.position) {
++                u.smooth_segment(origin, self.mouse, 1.5, [0.62, 0.62, 0.62, 1.]);
++            }
++        }
+         for (grip, point) in handles {
+             let active = matches!(&self.drag, Some(Drag::LightShape(d)) if d.grip == grip);
+             let hover = self.canvas_input_at(self.mouse)
+diff --git a/crates/app/src/mesh_tools_controls.rs b/crates/app/src/mesh_tools_controls.rs
+--- a/crates/app/src/mesh_tools_controls.rs
++++ b/crates/app/src/mesh_tools_controls.rs
+@@ -327,7 +327,7 @@
+             .selected
+             .is_some_and(|id| self.editor.editable_mesh(id).is_ok())
+         {
+-            680.
++            448.
+         } else {
+             234.
+         }
+@@ -410,40 +410,46 @@
+             false,
+         );
+ 
++    }
++    pub(super) fn draw_normal_display(&self, u: &mut Ui, panel: [f32; 4]) {
++        let [left, y, width, _] = panel;
++        let x = left + 12.;
++        let w = width - 24.;
++        let half = (w - 8.) * 0.5;
+         u.checkbox(
+-            [x, 460., w, 28.],
++            [x, y + 48., w, 28.],
+             "Направления в просмотре",
+             Action::Normal(N::Show),
+             self.mesh_tools.show,
+         );
+         for (i, label) in ["Вершины", "Грани"].iter().enumerate() {
+             u.quiet_button(
+-                [x + i as f32 * (half + 8.), 500., half, 30.],
++                [x + i as f32 * (half + 8.), y + 83., half, 30.],
+                 label,
+                 Action::Normal(N::Display(i as u8)),
+                 self.mesh_tools.display == i as u8,
+             );
+         }
+         u.number_field(
+-            [x, 540., w, 44.],
++            [x, y + 119., w, 44.],
+             "Длина линий, м",
+             self.mesh_tools.length as f64,
+             Action::Normal(N::Field(1)),
+             SliderRange::new(0.001, self.mesh_tools.length.max(1.) as f64, 0.01),
+         );
+         u.quiet_button(
+-            [x, 594., w, 28.],
++            [x, y + 171., w, 28.],
+             "Подобрать длину",
+             Action::Normal(N::AutoLength),
+             false,
+         );
+         u.checkbox(
+-            [x, 634., w, 28.],
++            [x, y + 207., w, 28.],
+             "Сквозь поверхность",
+             Action::Normal(N::XRay),
+             self.mesh_tools.xray,
+         );
+-
++        u.quiet_button([x, y + 239., w, 23.], "Вид", Action::ToggleViewMenu, false);
+     }
+     pub(super) fn draw_deform_amount(
+         &self,
+@@ -646,9 +652,21 @@
+         )));
+         assert_eq!(a.surface.tab, 10);
+         let panel = a.build_ui();
+-        for action in [N::Show, N::Recalculate, N::XRay] {
+-            assert!(panel.action_point(&Action::Normal(action)).is_some());
+-        }
++        assert!(panel.action_point(&Action::Normal(N::Recalculate)).is_some());
++        assert!(panel.action_point(&Action::Normal(N::Show)).is_none());
++        a.action(Action::ToggleViewMenu);
++        assert!(a.build_ui().action_point(&Action::ViewNormals).is_some());
++        a.action(Action::ViewNormals);
++        let display = a.build_ui();
++        for action in [N::Show, N::Display(0), N::Display(1), N::AutoLength, N::XRay] {
++            assert!(display.action_point(&Action::Normal(action)).is_some());
++        }
++        let history = a.editor.undo_len();
++        a.action(Action::Normal(N::Show));
++        assert_eq!(a.menu, Some(crate::chrome::Menu::Normals));
++        assert!(a.mesh_tools.show);
++        assert_eq!(a.editor.undo_len(), history);
++        a.action(Action::DismissMenu);
+         assert!(!panel.hits.iter().any(|h| matches!(h.action,
+             Action::Normal(N::Flip | N::Direction(_) | N::Rotate(_) | N::Field(2)) | Action::ToggleSection(1502))));
+         a.authoring.faces = BTreeSet::from([0]);
+diff --git a/crates/app/src/modeling_controls.rs b/crates/app/src/modeling_controls.rs
+--- a/crates/app/src/modeling_controls.rs
++++ b/crates/app/src/modeling_controls.rs
+@@ -26,7 +26,6 @@
+     }
+     pub(super) fn modeling_action(&mut self, command: A) -> bool {
+         match command {
+-            A::ModifierPreview => self.authoring.preview_modifiers = !self.authoring.preview_modifiers,
+             A::Xray => self.authoring.xray = !self.authoring.xray,
+             A::PivotOrigin => self.authoring.pivot_origin = !self.authoring.pivot_origin,
+             A::Constrain(axis) => {
+diff --git a/crates/app/src/modeling_palette.rs b/crates/app/src/modeling_palette.rs
+--- a/crates/app/src/modeling_palette.rs
++++ b/crates/app/src/modeling_palette.rs
+@@ -214,7 +214,11 @@
+     pub(super) fn modeling_panel_bottom(&self) -> f32 {
+         if let Some((id,c)) = self.selected_curve() {
+             let extra = if self.right_width()-self.properties_rail_width()-32.<348. {90.} else {0.};
+-            return 399.+extra+self.point_cards_height(id,c);
++            let top = 387. + extra + self.point_cards_height(id,c);
++            let section = if c.circle_radius().is_some() { 42. } else { 0. };
++            let output = c.geometry.map_or(if c.has_mesh_output() { 80. } else { 40. }, |g|
++                if g.profile == poseforge_core::CurveProfile::Tube { 260. } else { 168. });
++            return top + section + 50. + output;
+         }
+         self.modeling_properties_start() + self.modeling_dock_height()
+     }
+diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_controls.rs
+--- a/crates/app/src/modifier_controls.rs
++++ b/crates/app/src/modifier_controls.rs
+@@ -115,7 +115,7 @@
+     pub(super) fn draw_loose_geometry(&self, u:&mut Ui) {
+         let Some(node)=self.editor.selected.and_then(|id|self.editor.project.node(id)) else {return;};
+         let editing=self.authoring.editing==Some(node.id);
+-        if node.shadow_only || (editing && !self.authoring.preview_modifiers) {return;}
++        if node.shadow_only {return;}
+         let Some(base)=node.mesh.and_then(|id|self.editor.project.mesh(id)) else {return;};
+         let has_stack=node.modifiers.iter().any(MeshModifier::changes_base);
+         if editing && !has_stack {return;}
+@@ -223,9 +223,7 @@
+         &self,
+     ) -> Result<EvaluatedScene, poseforge_core::CoreError> {
+         let mut eval = self.editor.evaluated_base()?;
+-        let stacks = self.editor.project.prepare_enabled_modifiers(&eval.global, |node| {
+-            self.authoring.editing != Some(node.id) || self.authoring.preview_modifiers
+-        });
++        let stacks = self.editor.project.prepare_enabled_modifiers(&eval.global, |_| true);
+         for (id, input) in stacks {
+             let Ok(input) = input else { continue };
+             let ready = self
+@@ -258,9 +256,7 @@
+         let Ok(eval) = self.editor.evaluated_base() else {
+             return;
+         };
+-        let inputs: Vec<_> = self.editor.project.prepare_enabled_modifiers(&eval.global, |node| {
+-            self.authoring.editing != Some(node.id) || self.authoring.preview_modifiers
+-        }).filter_map(|(id, input)| Some((id, input.ok()?))).collect();
++        let inputs: Vec<_> = self.editor.project.prepare_enabled_modifiers(&eval.global, |_| true).filter_map(|(id, input)| Some((id, input.ok()?))).collect();
+         let keys: std::collections::HashMap<_, _> = inputs.iter()
+             .map(|(id, input)| (*id, input.key.clone())).collect();
+         let editing=self.authoring.editing;
+@@ -954,7 +950,7 @@
+             if !self.curve_mesh_target(id) { return (if c.modifiers.is_empty() { 209. } else { 273. + self.curve_stack_size(id,c).0 }) + if c.has_mesh_output() { 31. } else { 0. }; }
+             31.
+         } else {0.};
+-        let top = 219. + curve_selector + if self.authoring.editing.is_some() { 74. } else { 0. };
++        let top = 219. + curve_selector + if self.authoring.editing.is_some() { 38. } else { 0. };
+         if self.modifier_rows().is_empty() { return top+32.; }
+         top + 16. + self.modifier_page_height() + 104.
+     }
+@@ -979,7 +975,7 @@
+         if let Some(c)=node.curve.as_ref() {
+             if c.has_mesh_output() {
+                 let half=(w-4.)*0.5;
+-                for (i,label) in ["Кривая","Геометрия"].into_iter().enumerate() {u.quiet_icon_button([x+i as f32*(half+4.),y,half,25.],label,Action::Curve(ui::CurveAction::ModifierTarget(i==1)),self.curve_mesh_target(node.id)==(i==1),if i==1{Icon::CurveGeometry}else{Icon::CurveModifiers});}
++                for (i,label) in ["Кривая","Геометрия"].into_iter().enumerate() {u.quiet_icon_button([x+i as f32*(half+4.),y,half,25.],label,Action::Curve(ui::CurveAction::ModifierTarget(i==1)),self.curve_mesh_target(node.id)==(i==1),if i==1{Icon::CurveGeometry}else{Icon::Modifiers});}
+                 y+=31.;
+             }
+             if !self.curve_mesh_target(node.id) {self.draw_curve_stack(u,x,y,w,node.id,c);return;}
+@@ -993,13 +989,6 @@
+                 false,
+             );
+             y += 38.;
+-            u.checkbox(
+-                [x, y, w, 28.],
+-                "Результат модификаторов",
+-                Action::Author(ui::AuthorAction::ModifierPreview),
+-                self.authoring.preview_modifiers,
+-            );
+-            y += 36.;
+         }
+         let button = |u: &mut Ui, r, label: &str, action, active| {
+             if enabled {
+diff --git a/crates/app/src/modifier_controls_tests.rs b/crates/app/src/modifier_controls_tests.rs
+--- a/crates/app/src/modifier_controls_tests.rs
++++ b/crates/app/src/modifier_controls_tests.rs
+@@ -257,7 +257,7 @@
+     assert_eq!(a.editor.project.nodes[0].modifiers[0].enabled, true);
+ }
+ #[test]
+-fn render_picking_and_framing_use_the_evaluated_instance_with_optional_edit_preview() {
++fn render_picking_and_framing_use_the_evaluated_instance_with_live_edit_preview() {
+     let mut a = app();
+     let id = add(&mut a, K::Array);
+     a.modifier_confirm(&Action::Modifier(M::Field(1, id, 2)), "3")
+@@ -282,7 +282,7 @@
+     assert!((a.target.x - 1.5).abs() < 0.001);
+     a.authoring.editing = Some(1);
+     assert!(a.evaluated_interactive().unwrap().modifier_meshes.contains_key(&1));
+-    a.authoring.preview_modifiers=false;
++    a.action(Action::Modifier(M::Toggle(1, id)));
+     assert!(!a
+         .evaluated_interactive()
+         .unwrap()
+diff --git a/crates/app/src/modifier_grips.rs b/crates/app/src/modifier_grips.rs
+--- a/crates/app/src/modifier_grips.rs
++++ b/crates/app/src/modifier_grips.rs
+@@ -121,7 +121,6 @@
+             || self.tool == Tool::Orbit
+             || self.has_modal()
+             || !self.modifier_editable(owner)
+-            || (self.authoring.editing == Some(owner) && !self.authoring.preview_modifiers)
+             || !self.editor.project.node_visible(owner, false)
+             || !self.in_isolation(owner)
+         {
+diff --git a/crates/app/src/properties.rs b/crates/app/src/properties.rs
+--- a/crates/app/src/properties.rs
++++ b/crates/app/src/properties.rs
+@@ -7,7 +7,7 @@
+ pub(super) const RAIL_WIDTH: f32 = 40.;
+ const COMPACT_RAIL_WIDTH: f32 = 70.;
+ const GROUP_GAP: f32 = 16.;
+-const TABS: [u8; 14] = [3, 15, 18, 7, 11, 6, 13, 4, 8, 0, 1, 12, 10, 9];
++const TABS: [u8; 13] = [3, 15, 18, 0, 11, 6, 13, 4, 8, 1, 12, 10, 9];
+ 
+ impl App {
+     pub(super) fn creation_toolbar_rect(&self) -> [f32; 4] {
+@@ -81,6 +81,7 @@
+     pub(super) fn draw_mesh_modes(&self, u: &mut Ui, x: f32, y: f32, w: f32) {
+         use crate::ui::{AuthorAction, MeshSelection};
+         let width = (w - 12.) / 4.;
++        let curve = self.selected_curve().is_some();
+         let editable = self
+             .editor
+             .selected
+@@ -103,7 +104,9 @@
+             let action = mode.map_or(Action::Mode(0), |m| {
+                 Action::Author(AuthorAction::SelectMode(m))
+             });
+-            let active = if let Some(m) = mode {
++            let active = if curve {
++                self.editor.mode == EditorMode::Scene && if self.curves.edit_points { mode == Some(MeshSelection::Vertex) } else { mode.is_none() }
++            } else if let Some(m) = mode {
+                 self.authoring.editing.is_some() && self.authoring.selection_mode == m
+             } else {
+                 self.editor.mode == EditorMode::Scene && self.authoring.editing.is_none()
+@@ -111,7 +114,9 @@
+             let disabled = self.job.is_some()
+                 || self.native_picker.is_some()
+                 || self.editor.has_staged()
+-                || (mode.is_some() && (!editable || self.editor.playing));
++                || (mode.is_some() && (self.editor.playing || if curve {
++                    mode != Some(MeshSelection::Vertex) || !self.editor.selected.is_some_and(|id| self.node_selectable(id))
++                } else { !editable }));
+             if disabled {
+                 u.disabled_button(r, "");
+             } else {
+@@ -127,6 +132,12 @@
+             };
+             icon.draw(u, [r[0] + r[2] * 0.5 - 9., r[1] + 7., 18., 18.], color);
+         }
++    }
++
++    pub(super) fn object_geometry_tab(&self) -> u8 {
++        let mesh_edit = self.authoring.editing.is_some() && self.authoring.editing == self.editor.selected;
++        let curve_edit = self.curves.drawing || (self.curves.edit_points && self.selected_curve().is_some());
++        if self.editor.mode == EditorMode::Scene && (mesh_edit || curve_edit) { 7 } else { 0 }
+     }
+ 
+     pub(super) fn set_properties_tab(&mut self, tab: u8) {
+@@ -147,6 +158,7 @@
+                 _ => tab.min(15),
+             }
+         };
++        let target = if matches!(target, 0 | 7) { self.object_geometry_tab() } else { target };
+         self.surface.scroll_offsets[self.surface.tab.min(18) as usize] = self.inspector_scroll;
+         if self.surface.tab != target { self.cloth_brush.exit(); }
+         if target!=8 {self.procedural.curve_pick=None;}
+@@ -210,7 +222,7 @@
+         let current = self.surface.tab;
+         let index = tabs
+             .iter()
+-            .position(|tab| *tab == current)
++            .position(|tab| *tab == current || (*tab == 0 && current == 7))
+             .unwrap_or(0) as i32;
+         self.action(Action::SurfaceTab(
+             tabs[(index + direction).rem_euclid(tabs.len() as i32) as usize],
+@@ -268,13 +280,12 @@
+             (Some(3), Icon::Render),
+             (Some(15), Icon::Export),
+             (Some(18), Icon::World),
+-            (Some(7), if self.selected_curve().is_some() { Icon::CurveGeometry } else { Icon::Grid }),
++            (Some(self.object_geometry_tab()), if self.object_geometry_tab() == 0 { object_icon } else if self.selected_curve().is_some() { Icon::CurveGeometry } else { Icon::Grid }),
+             (Some(11), Icon::Cloth),
+             (Some(6), Icon::Physics),
+             (Some(13), Icon::Fracture),
+             (Some(4), Icon::Fluid),
+-            (Some(8), if self.selected_curve().is_some() { Icon::CurveModifiers } else { Icon::Modifiers }),
+-            (Some(0), object_icon),
++            (Some(8), Icon::Modifiers),
+             (Some(1), Icon::Material),
+             (None, Icon::Uv),
+             (Some(10), Icon::Normals),
+@@ -332,7 +343,7 @@
+                 icon,
+             );
+         }
+-        let settings_rect = if compact { tab_rect(13) } else { [x + 4., bottom - 40., 32., 32.] };
++        let settings_rect = if compact { tab_rect(12) } else { [x + 4., bottom - 40., 32., 32.] };
+         u.quiet_icon_button(
+             settings_rect,
+             "",
+diff --git a/crates/app/src/properties_tests.rs b/crates/app/src/properties_tests.rs
+--- a/crates/app/src/properties_tests.rs
++++ b/crates/app/src/properties_tests.rs
+@@ -77,7 +77,7 @@
+                     let collapse = navigation.hits.iter().find(|h| h.action == Action::ToggleRightPanel).unwrap();
+                     assert!(collapse.rect[1] >= toolbar[1] + toolbar[3]);
+                     let mut rows = vec![];
+-                    for t in [3, 15, 18, 7, 11, 6, 13, 4, 0, 1] {
++                    for t in [3, 15, 18, 0, 11, 6, 13, 4, 8, 1] {
+                         let hits: Vec<_> = u
+                             .hits
+                             .iter()
+@@ -139,10 +139,10 @@
+     let ui=a.build_ui();
+     assert!(ui.hits.iter().any(|h|h.action==Action::World(ui::WorldAction::Import)));
+     a.scroll(-1.);
+-    assert_eq!(a.surface.tab, 7);
++    assert_eq!(a.surface.tab, 0);
+     a.modifiers = ModifiersState::empty();
+     a.scroll(-1.);
+-    assert_eq!(a.surface.tab, 7);
++    assert_eq!(a.surface.tab, 0);
+     assert_eq!(a.editor.project, before);
+ }
+ #[test]
+@@ -250,3 +250,30 @@
+         .any(|h| h.action == Action::SurfaceMaterialNumber(13)));
+     assert_eq!(a.editor.undo_len(), 0);
+ }
++
++#[test]
++fn shared_object_and_geometry_tab_tracks_mesh_and_curve_editing() {
++    let mut a = app();
++    let shared = |app: &mut App, expected: u8| {
++        let mut rail = Ui::new(1.);
++        app.draw_properties_navigation(&mut rail);
++        let tabs: Vec<_> = rail.hits.iter().filter_map(|h| match h.action {
++            Action::SurfaceTab(tab @ (0 | 7)) => Some(tab), _ => None,
++        }).collect();
++        assert_eq!(tabs, vec![expected]);
++        assert_eq!(app.surface.tab, expected);
++    };
++    a.action(Action::Select(20));
++    shared(&mut a, 0);
++    a.action(Action::Author(ui::AuthorAction::ToggleEdit));
++    shared(&mut a, 7);
++    a.action(Action::Mode(0));
++    shared(&mut a, 0);
++    a.curve_action(ui::CurveAction::Create(2));
++    shared(&mut a, 0);
++    a.action(Action::Author(ui::AuthorAction::SelectMode(ui::MeshSelection::Vertex)));
++    shared(&mut a, 7);
++    a.action(Action::Select(21));
++    shared(&mut a, 0);
++    assert!(!a.curves.edit_points);
++}
+diff --git a/crates/app/src/property_sections.rs b/crates/app/src/property_sections.rs
+--- a/crates/app/src/property_sections.rs
++++ b/crates/app/src/property_sections.rs
+@@ -130,7 +130,12 @@
+                 ],
+             ),
+             6 | 11 => (600, vec![(171., "Физика объекта", 0.)]),
+-            7 if self.selected_curve().is_some() => (700,vec![(171.,"Инструменты кривой",0.)]),
++            7 if self.selected_curve().is_some() => {
++                let (owner, curve) = self.selected_curve().unwrap();
++                let narrow = self.right_width() - self.properties_rail_width() - 32. < 348.;
++                let settings = 380. + if narrow { 90. } else { 0. } + self.point_cards_height(owner, curve);
++                (700, vec![(171., "Инструменты кривой", 0.), (settings, "Геометрия", 0.)])
++            }
+             7 => {
+                 let editing = self.authoring.editing.is_some();
+                 let mut groups = vec![(171., if editing { "Моделирование" } else { "Геометрия" }, 0.)];
+@@ -148,7 +153,6 @@
+                 1500,
+                 vec![
+                     (171., "Сглаживание", 0.),
+-                    (456., "Отображение", 0.),
+                 ],
+             ),
+             9 => (1200, vec![(171., "Интерфейс", 0.)]),
+@@ -174,7 +178,7 @@
+                 ],
+             ),
+             0 if self.selected_curve().is_some() => (1800, vec![
+-                (171., "Объект", 0.), (526., "Кривая", 0.), (850. + self.curve_cards_shift(), "Геометрия", 0.),
++                (171., "Объект", 0.), (526., "Кривая", 0.),
+             ]),
+             0 if self.selected_fx().is_some() => (2400,self.fx_property_groups()),
+             0 if self.selected_helper().is_some() => (2300,vec![(171.,"Объект",0.),(526.,if self.selected_helper().unwrap().force_field.is_some() {"Силовое поле"}else{"Пустышка"},0.)]),
+@@ -310,7 +314,7 @@
+                 u.smooth_segment([cx, cy + 2.], [cx + 4., cy - 2.], 1.8, p.accent);
+             }
+             let mut indent = 22.;
+-            if section.title == "Геометрия" && self.surface.tab == 0 && self.selected_curve().is_some() {
++            if section.title == "Геометрия" && self.surface.tab == 7 && self.selected_curve().is_some() {
+                 Icon::CurveGeometry.draw(u,[r[0]+indent,r[1]+4.,17.,17.],p.muted);
+                 indent += 21.;
+             }
+diff --git a/crates/app/src/scene_tools.rs b/crates/app/src/scene_tools.rs
+--- a/crates/app/src/scene_tools.rs
++++ b/crates/app/src/scene_tools.rs
+@@ -213,6 +213,7 @@
+         if self.editor.project.node(id).is_none() {
+             return;
+         }
++        let previous = self.editor.selected;
+         self.scene_tools.folder_selected = false;
+         let extend = self.extending_selection();
+         let clicked_mesh = self.editor.project.node(id).is_some_and(|n| n.mesh.is_some() && n.curve.is_none());
+@@ -256,15 +257,18 @@
+         self.scene_tools.collection = self.editor.project.node_collection(id);
+         if self.editor.selected == Some(id) {
+             self.reveal_scene_node(id);
+-            if self.surface.tab == 1
+-                && self
+-                    .editor
+-                    .project
+-                    .node(id)
+-                    .is_some_and(|n| n.camera.is_some())
+-            {
+-                self.set_properties_tab(0);
+-            }
++            if previous != Some(id) {
++                self.curves.edit_points = false;
++                self.curves.drawing = false;
++                if self.authoring.editing.is_some_and(|owner| owner != id) {
++                    self.authoring.editing = None;
++                    self.authoring.vertices.clear();
++                    self.authoring.edges.clear();
++                    self.authoring.faces.clear();
++                    self.authoring.modeling_tool = None;
++                }
++            }
++            self.set_properties_tab(0);
+         }
+     }
+     pub(super) fn in_isolation(&self, id: u64) -> bool {
+diff --git a/crates/app/src/scene_tree.rs b/crates/app/src/scene_tree.rs
+--- a/crates/app/src/scene_tree.rs
++++ b/crates/app/src/scene_tree.rs
+@@ -808,7 +808,7 @@
+                     u.hits.push(ui::Hit{rect:r,action:row_action});
+                     u.disclosure_button([x,y+2.,22.,21.],Some(action.clone()),
+                         !self.scene_query.trim().is_empty() || !self.scene_tools.closed_branches.contains(&(*owner,*kind)));
+-                    let icon=match kind {ui::SceneBranch::SplineModifiers=>Icon::CurveModifiers,ui::SceneBranch::Modifiers=>Icon::Subdivide,ui::SceneBranch::Materials=>Icon::Material,
++                    let icon=match kind {ui::SceneBranch::SplineModifiers | ui::SceneBranch::Modifiers=>Icon::Subdivide,ui::SceneBranch::Materials=>Icon::Material,
+                         ui::SceneBranch::Effects=>Icon::Fx,ui::SceneBranch::Simulation=>Icon::Physics,ui::SceneBranch::Morphs=>Icon::Morph,ui::SceneBranch::CurveGeometry=>Icon::CurveGeometry};
+                     icon.draw(u,[x+24.,y+5.,16.,16.],p.muted);
+                     u.fitted_label([x+46.,y+5.,(lw-x-54.).max(1.),17.],kind.label(),11.,p.text);
+diff --git a/crates/app/src/studio_controls.rs b/crates/app/src/studio_controls.rs
+--- a/crates/app/src/studio_controls.rs
++++ b/crates/app/src/studio_controls.rs
+@@ -459,6 +459,7 @@
+                         layer
+                     }
+                     .min(self.editor.project.animation_layers.len().saturating_sub(1));
++                    self.reveal_animation_layer();
+                 }
+                 S::LayerMove(up) => {
+                     self.studio.layer = if up {
+@@ -467,6 +468,7 @@
+                         (layer + 1)
+                             .min(self.editor.project.animation_layers.len().saturating_sub(1))
+                     };
++                    self.reveal_animation_layer();
+                 }
+                 S::Physics(2) => {
+                     if let Some(id) = selected { self.scene_tools.material_expanded.insert(id); }
+diff --git a/crates/app/src/ui.rs b/crates/app/src/ui.rs
+--- a/crates/app/src/ui.rs
++++ b/crates/app/src/ui.rs
+@@ -506,7 +506,6 @@
+     DensityMode(bool), SimplifyRatio, Mirror, MirrorAxis(u8), MirrorField(u8), MirrorMerge,
+     ToolField(u8), ToolArray, ToolMerge, ToolMergeDistance, ToolApply, ToolCancel, SubdivideCount, ExtrudeMode(u8), FaceToolMode(u8), ToolPanelDrag, ToolPanelToggle, ToolPanelScroll,
+     SnapMode(u8), SnapStep, SnapToggle, SnapGridStep(f32),
+-    ModifierPreview,
+     KnifeSnap,
+     KnifeCloseGap, KnifeAngle(u8),
+     SectionMode(bool), SectionSelect(usize), SectionDelete, SectionGrip(SectionHandle),
+@@ -763,6 +762,7 @@
+     ToggleProjectMenu,
+     Language(crate::localization::Language),
+     ToggleViewMenu,
++    ViewNormals,
+     ViewShading(u8),
+     ViewPan,
+     ViewZoom,
+diff --git a/crates/app/src/viewport_controls.rs b/crates/app/src/viewport_controls.rs
+--- a/crates/app/src/viewport_controls.rs
++++ b/crates/app/src/viewport_controls.rs
+@@ -277,7 +277,7 @@
+         u.toolbar_icon_button(
+             self.view_menu_rect(),
+             Action::ToggleViewMenu,
+-            self.menu == Some(crate::chrome::Menu::View),
++            matches!(self.menu, Some(crate::chrome::Menu::View | crate::chrome::Menu::Normals)),
+             Icon::Eye,
+         );
+     }
+diff --git a/crates/app/src/workspace26_tests.rs b/crates/app/src/workspace26_tests.rs
+--- a/crates/app/src/workspace26_tests.rs
++++ b/crates/app/src/workspace26_tests.rs
+@@ -118,6 +118,10 @@
+         a.scale = scale;
+         let ui = a.build_ui();
+         let drawer = a.animation_layers_rect().unwrap();
++        let timeline = a.timeline_geometry().rect;
++        assert_eq!(timeline[1], drawer[1]);
++        assert_eq!(timeline[3], drawer[3]);
++        assert!(timeline[0] + timeline[2] < drawer[0]);
+         assert!(a.rail_rect()[1] + a.rail_rect()[3] <= drawer[1]);
+         for hit in ui.hits.iter().filter(|h| {
+             matches!(
+@@ -129,7 +133,7 @@
+         }) {
+             assert_eq!(intersect_rect(hit.rect, drawer), Some(hit.rect));
+         }
+-        for tab in [0, 1, 3, 6, 7, 13, 4, 11, 9] {
++        for tab in [0, 1, 3, 6, 13, 4, 11, 9] {
+             let hit = ui
+                 .hits
+                 .iter()
+@@ -140,7 +144,7 @@
+     }
+     let frame = a.editor.time;
+     let top = a.animation_layers_rect().unwrap()[1];
+-    a.mouse = [40., top + 60.];
++    a.mouse = [a.animation_layers_rect().unwrap()[0] + 40., top + 60.];
+     a.animation_layers_scroll(10.);
+     assert_eq!(a.animation.layers_offset, 0);
+     a.animation_layers_scroll(-10.);
+@@ -212,3 +216,30 @@
+         transform.rotation
+     );
+ }
++
++#[test]
++fn layer_panel_stays_beside_tracks_in_compact_mode_and_the_graph_uses_the_same_split() {
++    let mut a = app();
++    for _ in 0..4 { a.action(Action::Studio(StudioAction::LayerAdd)); }
++    a.action(Action::Animation(crate::animation_timeline::TimelineControl::ToggleExpanded));
++    let right = a.animation_layers_rect().unwrap();
++    let left = a.timeline_geometry().rect;
++    assert_eq!((right[1], right[3]), (left[1], left[3]));
++    assert!(left[0] + left[2] < right[0]);
++    for scale in [1., 2.] {
++        a.scale = scale;
++        let ui = a.build_ui();
++        for action in [StudioAction::LayerSelect(3), StudioAction::LayerRemove(3), StudioAction::LayerAdd,
++                       StudioAction::LayerClip, StudioAction::LayerBlend, StudioAction::Field(60)] {
++            let p = ui.action_point(&Action::Studio(action)).unwrap();
++            assert!(ui::contains(right, p));
++        }
++        let ruler = a.timeline_geometry().ruler;
++        assert!(ruler[0] + ruler[2] < right[0]);
++    }
++    a.action(Action::Animation(crate::animation_timeline::TimelineControl::ToggleGraph));
++    a.mouse = [right[0]+4., right[1]+4.];
++    assert!(!a.graph_pointer_down());
++    a.action(Action::ToggleAnimationLayers);
++    assert_eq!(a.timeline_geometry().rect, a.animation_dock_rect());
++}
+diff --git a/crates/app/src/workspace40_tests.rs b/crates/app/src/workspace40_tests.rs
+--- a/crates/app/src/workspace40_tests.rs
++++ b/crates/app/src/workspace40_tests.rs
+@@ -35,7 +35,7 @@
+             let mut a = app(); a.scale = scale; a.preferences.theme = theme;
+             a.set_properties_tab(0);
+             let u = a.build_ui();
+-            let rows: Vec<_> = [3, 15, 18, 7, 11, 6, 13, 4, 8, 0].into_iter().map(|tab| {
++            let rows: Vec<_> = [3, 15, 18, 0, 11, 6, 13, 4, 8].into_iter().map(|tab| {
+                 u.hits.iter().find(|h| h.action == Action::SurfaceTab(tab)).unwrap().rect
+             }).collect();
+             assert!(rows.windows(2).all(|r| r[0][0] == r[1][0] && r[0][1] + r[0][3] <= r[1][1]));
+@@ -43,7 +43,7 @@
+             assert_eq!(u.hits.iter().filter(|h| ui::contains(creation, [h.rect[0], h.rect[1]])).count(), 12);
+             assert!(!u.hits.iter().any(|h| matches!(h.action, Action::Ik | Action::CopyPose | Action::PastePose | Action::Poses)));
+             assert!(!u.texts.iter().any(|t| t.text.contains("Поза и действия")));
+-            a.set_properties_tab(18); a.properties_cycle(1); assert_eq!(a.surface.tab, 7);
++            a.set_properties_tab(18); a.properties_cycle(1); assert_eq!(a.surface.tab, 0);
+             a.set_properties_tab(7);
+             for expected in [11, 6, 13, 4, 8] { a.properties_cycle(1); assert_eq!(a.surface.tab, expected); }
+         }
+@@ -149,13 +149,9 @@
+                             assert!(!a.canvas_input_at([rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5]));
+                         }
+                         if shown {
+-                            let geometry = u.hits.iter().find(|h| h.action == Action::SurfaceTab(7)).unwrap().rect;
++                            assert_eq!(u.hits.iter().filter(|h| matches!(h.action, Action::SurfaceTab(0 | 7))
++                                && h.rect[0] < toolbar[0] + properties::RAIL_WIDTH).count(), 1);
+                             assert!(u.hits.iter().any(|h| h.action == Action::SurfaceTab(8)));
+-                            let object = u.hits.iter().find(|h| h.action == Action::SurfaceTab(0)).unwrap().rect;
+-                            assert!(object[1] - (geometry[1] + geometry[3]) >= 16.);
+-                            assert!(u.rects.iter().any(|r| r.segment.is_none() && r.rect[2] == 20. * scale && r.rect[3] == scale
+-                                && r.rect[0] == (toolbar[0] + 10.) * scale
+-                                && r.rect[1] > (geometry[1] + geometry[3]) * scale && r.rect[1] < object[1] * scale));
+                         }
+                     }
+                 }
+diff --git a/crates/app/src/workspace42_tests.rs b/crates/app/src/workspace42_tests.rs
+--- a/crates/app/src/workspace42_tests.rs
++++ b/crates/app/src/workspace42_tests.rs
+@@ -99,7 +99,7 @@
+     use poseforge_core::CurveModifierKind;
+     let mut a=app();a.action(Action::Curve(C::Create(2)));
+     let owner=a.editor.selected.unwrap();
+-    a.set_properties_tab(7); a.ui=a.build_ui();
++    a.action(Action::Curve(C::EditPoints)); a.ui=a.build_ui();
+     assert!(a.ui.action_point(&Action::Curve(C::Split)).is_some());
+     a.action(Action::Curve(C::Draw));assert_eq!(a.surface.tab,7);a.action(Action::Cancel);
+     a.action(Action::Curve(C::Split));assert_eq!(a.selected_curve().unwrap().1.points.len(),3);

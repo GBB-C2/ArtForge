@@ -83,8 +83,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ${{ runner.temp }}/artwork-target
-          key: artwork-15-test-binaries-v2
+          key: artwork-15-test-binaries-v3
           restore-keys: |
+            artwork-15-test-binaries-v2
             artwork-15-test-binaries-v1
             artwork-15-msvc-v1
             artwork-14-test-binaries-v1
@@ -146,7 +147,7 @@ jobs:
           Set-Location -LiteralPath $env:ARTWORK_ROOT
           cargo test --release --locked --target x86_64-pc-windows-msvc -p poseforge-core --test curves --test curve_binding --test modifiers --test camera_effects --test text_objects --test text_path_and_empty --test advanced_uv
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --release --locked --target x86_64-pc-windows-msvc -p poseforge-io --test curves --test curve_binding --test modifiers --test text_and_cloth --test export_glb
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p poseforge-io --test curves --test curve_binding --test modifiers --test text_and_cloth --test export_glb --test special_glb
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise curve panels, pointer actions, outliner, cable anchors and translations
         id: editor_suites
@@ -168,7 +169,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ${{ runner.temp }}/artwork-target
-          key: artwork-15-test-binaries-v2
+          key: artwork-15-test-binaries-v3
 
       - name: Verify the packaged editor renders five camera grades
         shell: pwsh

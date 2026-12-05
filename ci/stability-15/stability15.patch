@@ -6,7 +6,7 @@ diff --git a/CHANGELOG.md b/CHANGELOG.md
 +
 +## 0.48.3 Stability 15
 +
-+- Для текста доступны все 13 модификаторов. В стеке надписи можно менять порядок эффектов и редактировать буквы. На кривой модификаторы используют форму букв в текущем кадре. Начальный шаг линейного массива учитывает ширину надписи.
++- Для текста доступны все 13 модификаторов. В стеке надписи можно менять порядок эффектов и редактировать буквы. На кривой модификаторы используют форму букв в текущем кадре. Начальный шаг линейного массива учитывает ширину надписи. При экспорте GLB сохраняется форма и положение букв в выбранном кадре.
 +- В UV-редакторе можно выбирать и копировать карты UV0–UV7, выравнивать и зеркально отражать выделение по U или V, задавать отступ при развёртке и упаковке островов.
 +- Расчёт растяжения включается по запросу. При развёртке редактор обходит рёбра каждого острова отдельно.
  
@@ -1536,10 +1536,162 @@ diff --git a/crates/core/tests/text_path_and_empty.rs b/crates/core/tests/text_p
 +        assert_eq!(editor.project, original);
 +    }
 +}
+diff --git a/crates/io/src/glb.rs b/crates/io/src/glb.rs
+--- a/crates/io/src/glb.rs
++++ b/crates/io/src/glb.rs
+@@ -246,38 +246,64 @@
+ pub struct GlbExportReport {
+     pub simplified_materials: bool,
+ }
+-fn snapshot_specials(project:&Project, rest:&mut poseforge_core::EvaluatedScene, clip:Option<usize>, time:f64, cancel:&AtomicBool)->Result<Option<Project>> {
+-    use poseforge_core::SpecialRuntime;
++fn snapshot_procedural(
++    project: &Project,
++    rest: &mut poseforge_core::EvaluatedScene,
++    clip: Option<usize>,
++    time: f64,
++    cancel: &AtomicBool,
++    has_effects: bool,
++) -> Result<(Option<Project>, BTreeMap<u64, glam::Mat4>)> {
+     use std::borrow::Cow;
+-    let pose = if clip.is_none() && time==0. { Cow::Borrowed(&*rest) } else {
+-        Cow::Owned(project.evaluated_cancellable(clip,time,cancel).map_err(|e|invalid(e.to_string()))?)
++    let pose = if clip.is_none() && time == 0. {
++        Cow::Borrowed(&*rest)
++    } else {
++        Cow::Owned(project.evaluated_cancellable(clip, time, cancel)
++            .map_err(|e| invalid(e.to_string()))?)
+     };
+-    let mut source=project.clone();
+-    source.apply_text_meshes(&pose.text_meshes);
+-    source.apply_modifier_meshes(&pose.modifier_meshes);
+-    for n in &mut source.nodes {
+-        if let Some(weights)=pose.morph_weights.get(&n.id){n.morph_weights.clone_from(weights);}
+-    }
+-    let original=pose.global.clone();
+-    let frame=SpecialRuntime::default().prepare(&source,&original,time,true,cancel).map_err(|e|invalid(e.to_string()))?;
+-    if let Cow::Owned(sampled)=pose {
+-        rest.modifier_meshes=sampled.modifier_meshes;
+-        rest.text_meshes=sampled.text_meshes;
+-    }
+-    if frame.is_empty(){return Ok(None);}
+-    let folders=project.nodes.iter().any(|n|n.modifier_folder.is_some() || !n.folder_sources.is_empty());
+-    let mut baked=if folders {source} else {project.clone()};
+-    let mut transforms=original.clone();
+-    frame.apply(&mut baked,&mut transforms).map_err(|e|invalid(e.to_string()))?;
+-    if folders {
+-        // The snapshot already contains evaluated member meshes and folder pivots.
+-        rest.modifier_meshes.clear();rest.text_meshes.clear();
+-        for n in &baked.nodes {if n.modifier_folder.is_some(){rest.local.insert(n.id,n.transform);}}
+-    }
+-    Ok(Some(baked))
+-}
++    let mut exported = None;
++    let mut baked_members = false;
++    if has_effects {
++        let mut source = project.clone();
++        source.apply_text_meshes(&pose.text_meshes);
++        source.apply_modifier_meshes(&pose.modifier_meshes);
++        for node in &mut source.nodes {
++            if let Some(weights) = pose.morph_weights.get(&node.id) {
++                node.morph_weights.clone_from(weights);
++            }
++        }
++        let frame = poseforge_core::SpecialRuntime::default()
++            .prepare(&source, &pose.global, time, true, cancel)
++            .map_err(|e| invalid(e.to_string()))?;
++        if !frame.is_empty() {
++            baked_members = project.nodes.iter().any(|n| n.modifier_folder.is_some() || !n.folder_sources.is_empty());
++            let mut baked = if baked_members { source } else { project.clone() };
++            frame.apply(&mut baked, &mut pose.global.clone()).map_err(|e| invalid(e.to_string()))?;
++            exported = Some(baked);
++        }
++    }
+ 
+-/// Export the authored model and its clips without touching the open document or a previous output on failure.
++    // A curve constraint replaces the owner's parent frame. Keep the original
++    // animated local TRS beneath a sampled glTF frame, even for scaled parents.
++    let path_frames = pose.text_meshes.keys().map(|&id| {
++        let frame = pose.global[&id] * pose.local[&id].matrix().inverse();
++        (id, frame)
++    }).collect();
++    if let Cow::Owned(sampled) = pose {
++        rest.modifier_meshes = sampled.modifier_meshes;
++        rest.text_meshes = sampled.text_meshes;
++    }
++    if baked_members {
++        rest.modifier_meshes.clear();
++        rest.text_meshes.clear();
++    }
++    if let Some(baked) = exported.as_ref().filter(|_| baked_members) {
++        for node in baked.nodes.iter().filter(|n| n.modifier_folder.is_some()) {
++            rest.local.insert(node.id, node.transform);
++        }
++    }
++    Ok((exported, path_frames))
++}
+ pub fn export_glb(
+     project: &Project,
+     path: impl AsRef<Path>,
+@@ -303,11 +329,21 @@
+     let mut b = Buffer::new(dir, cancel)?;
+     let mut mats = Materials::default();
+     let mut layered = false;
+-    let mut scene = project.evaluated_cancellable(None, 0., cancel).map_err(|e| invalid(e.to_string()))?;
+-    let effects_copy = if project.nodes.iter().any(|n|n.has_surface_effects() || n.modifier_folder.is_some() && n.modifiers.iter().any(|m|m.enabled) || !n.folder_sources.is_empty()) {
+-        snapshot_specials(project, &mut scene, clip, time, cancel)?
+-    } else { None };
+-    let project = effects_copy.as_ref().unwrap_or(project);
++    let custom_sample = clip.is_some() || time != 0.;
++    let mut scene = if custom_sample {
++        poseforge_core::evaluate_base(project, None, 0., &BTreeMap::new())
++    } else {
++        project.evaluated_cancellable(None, 0., cancel)
++    }.map_err(|e| invalid(e.to_string()))?;
++    let has_effects = project.nodes.iter().any(|n| n.has_surface_effects()
++        || n.modifier_folder.is_some() && n.modifiers.iter().any(|m| m.enabled)
++        || !n.folder_sources.is_empty());
++    let capture_geometry = has_effects || !scene.text_meshes.is_empty()
++        || custom_sample && project.nodes.iter().any(|n| n.modifiers.iter().any(|m| m.changes_base()));
++    let (snapshot, path_frames) = if capture_geometry {
++        snapshot_procedural(project, &mut scene, clip, time, cancel, has_effects)?
++    } else { (None, BTreeMap::new()) };
++    let project = snapshot.as_ref().unwrap_or(project);
+     let ids: HashMap<_, _> = project
+         .nodes
+         .iter()
+@@ -324,12 +360,15 @@
+     let mut skins = Vec::new();
+     let mut cameras = Vec::new();
+     let mut extra_joints = Vec::new();
++    let mut path_nodes = Vec::new();
+     let mut morph_counts = vec![0; project.nodes.len()];
+     for (i, n) in project.nodes.iter().enumerate() {
+         check(cancel)?;
+         let t = scene.local.get(&n.id).unwrap_or(&n.transform);
+         let mut item = json!({"name":n.name,"translation":t.translation.to_array(),"rotation":t.rotation.normalize().to_array(),"scale":t.scale.to_array()});
+-        if let Some(parent) = n.parent {
++        if let Some(frame) = path_frames.get(&n.id) {
++            path_nodes.push((i, *frame));
++        } else if let Some(parent) = n.parent {
+             children[ids[&parent]].push(i);
+         } else {
+             roots.push(i);
+@@ -424,6 +463,10 @@
+         nodes.push(item);
+     }
+     nodes.extend(extra_joints);
++    for (child, frame) in path_nodes {
++        roots.push(nodes.len());
++        nodes.push(json!({"matrix": frame.to_cols_array(), "children": [child]}));
++    }
+     for (i, c) in children.into_iter().enumerate() {
+         if !c.is_empty() {
+             nodes[i]["children"] = json!(c);
 diff --git a/crates/io/tests/text_and_cloth.rs b/crates/io/tests/text_and_cloth.rs
 --- a/crates/io/tests/text_and_cloth.rs
 +++ b/crates/io/tests/text_and_cloth.rs
-@@ -45,3 +45,57 @@
+@@ -45,3 +45,65 @@
      let temp=tempfile::tempdir().unwrap();let file=temp.path().join("legacy.3dart");std::fs::write(&file,serde_json::to_vec(&value).unwrap()).unwrap();let loaded=load_project(file).unwrap();
      assert_eq!(loaded.nodes[0].text,Some(TextSettings::default()));assert!(!loaded.nodes[0].empty);assert_eq!(loaded.meshes,e.project.meshes);
  }
@@ -1552,17 +1704,25 @@ diff --git a/crates/io/tests/text_and_cloth.rs b/crates/io/tests/text_and_cloth.
 +    let mut path = Node::new(curve, "Path");
 +    path.curve = Some(CurvePreset::Circle.curve());
 +    editor.project.nodes.push(path);
-+    editor.project.node_mut(id).unwrap().curve_binding = Some(CurveBinding { curve, ..Default::default() });
++    editor.project.node_mut(id).unwrap().curve_binding = Some(CurveBinding { curve, speed: 0.25, ..Default::default() });
 +    editor.add_modifier(id, ModifierKind::Array).unwrap();
 +    let dir = tempfile::tempdir().unwrap();
 +    let project = dir.path().join("letters.3dart");
 +    save_project(&editor.project, &project).unwrap();
 +    let restored = load_project(project).unwrap();
 +    assert_eq!(restored, editor.project);
-+    let expected = restored.evaluated(None, 0.).unwrap().modifier_meshes[&id].clone();
++    let pose = restored.evaluated(None, 0.75).unwrap();
++    let expected = &pose.modifier_meshes[&id];
++    assert_ne!(expected.vertices, restored.evaluated(None, 0.).unwrap().modifier_meshes[&id].vertices);
 +    let glb = dir.path().join("letters.glb");
-+    poseforge_io::export_glb(&restored, &glb, &false.into()).unwrap();
++    poseforge_io::export_glb_at(&restored, &glb, &false.into(), None, 0.75).unwrap();
 +    let document = gltf::Gltf::open(glb).unwrap();
++    let node = document.nodes().find(|n| n.mesh().is_some()).unwrap();
++    let frame = document.nodes().find(|p| p.children().any(|c| c.index() == node.index())).unwrap();
++    let model = Mat4::from_cols_array_2d(&frame.transform().matrix())
++        * Mat4::from_cols_array_2d(&node.transform().matrix());
++    let first = Vec3::from_array(expected.vertices[0].position);
++    assert!(model.transform_point3(first).distance(pose.global[&id].transform_point3(first)) < 1e-4);
 +    let primitive = document.meshes().next().unwrap().primitives().next().unwrap();
 +    let reader = primitive.reader(|_| document.blob.as_deref());
 +    let positions: Vec<_> = reader.read_positions().unwrap().collect();

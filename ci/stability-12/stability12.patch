@@ -101,7 +101,7 @@ diff --git a/crates/app/src/animation_graph.rs b/crates/app/src/animation_graph.
          let (start, span) = self.timeline.view_bounds();
          let fps = f64::from(self.editor.project.fps.max(1));
          View { rect: [x + 80., y + 51., (w - 100.).max(1.), (h - 92.).max(1.)],
-@@ -299,7 +299,7 @@
+@@ -299,18 +299,22 @@
      }
  
      pub(super) fn draw_animation_graph(&self, u: &mut Ui) {
@@ -110,7 +110,35 @@ diff --git a/crates/app/src/animation_graph.rs b/crates/app/src/animation_graph.
          let p = u.palette();
          u.panel_surface(r, p.panel);
          let y = r[1] + 8.;
-@@ -388,7 +388,7 @@
++        let density = ((r[2] - 16.) / 860.).min(1.);
+         let mut x = r[0] + 8.;
+-        let button = |u: &mut Ui, x: &mut f32, width, text: &str, action, active| {
+-            u.button([*x, y, width, 28.], text, Action::Animation(action), active);
+-            *x += width + 4.;
++        u.quiet_icon_button([x, y, 32., 28.], "", Action::ToggleAnimationLayers,
++            self.preferences.animation_layers_open, crate::icons::Icon::Sequence);
++        x += 38.;
++        let button = |u: &mut Ui, x: &mut f32, width: f32, text: &str, action, active| {
++            u.button([*x, y, width * density, 28.], text, Action::Animation(action), active);
++            *x += (width + 4.) * density;
+         };
+         button(u, &mut x, 94., "Дорожки", Control::ToggleGraph, false);
+         let Some((_, _, channel)) = self.graph_channel() else {
+-            u.fitted_label([x, y + 8., (r[2] - 116.).max(1.), 18.],
++            u.fitted_label([x, y + 8., (r[0] + r[2] - x - 8.).max(1.), 18.],
+                 "Выберите объект с ключами в активном клипе.", 12., p.muted);
+             return;
+         };
+@@ -325,7 +329,7 @@
+             let morph = self.editor.project.node(channel.node).and_then(|n| n.mesh)
+                 .and_then(|id| self.editor.project.mesh(id)).and_then(|m| m.morph_targets.get(axis));
+             let name = morph.map(|m| m.name.clone()).unwrap_or_else(|| (axis + 1).to_string());
+-            u.raw_fitted_label([x, y + 7., 95., 17.], &name, 12., p.text); x += 99.;
++            u.raw_fitted_label([x, y + 7., 95. * density, 17.], &name, 12., p.text); x += 99. * density;
+             button(u, &mut x, 28., "+", Control::GraphAxis((axis + 1).min(count - 1)), false);
+         } else {
+             for (i, label) in ["X","Y","Z","W"].into_iter().take(count).enumerate() {
+@@ -388,7 +392,7 @@
      }
  
      pub(super) fn graph_pointer_down(&mut self) -> bool {
@@ -492,7 +520,15 @@ diff --git a/crates/app/src/animation_timeline.rs b/crates/app/src/animation_tim
 diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
 --- a/crates/app/src/app.rs
 +++ b/crates/app/src/app.rs
-@@ -1109,8 +1109,8 @@
+@@ -1074,6 +1074,7 @@
+     }
+     fn inspector_content_bottom(&self) -> f32 {
+         if let Some(bottom) = self.path_panel_bottom() { return bottom; }
++        if let Some(y) = self.object_tools_start() { return y + 124.; }
+         match self.surface.tab {
+             8 => self.modifier_panel_bottom(),
+             12 => 784.,
+@@ -1109,8 +1110,8 @@
                      1790.
                  } else if self.selected_camera_id().is_some() {
                      self.camera_panel_bottom()
@@ -503,7 +539,11 @@ diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
                  } else if self.editor.selected.and_then(|id| self.editor.project.node(id)).is_some_and(|n| n.mesh.is_some()) { self.object_shape_bottom().unwrap_or(602.) }
                  else { 526. }
              }
-@@ -2947,7 +2947,8 @@
+@@ -2944,10 +2945,12 @@
+             self.cancel_drag();
+         }
+         if !a.is_field()
++            && !matches!(&a, Action::ResetNumber(field) if **field == Action::Normal(ui::NormalAction::Field(1)))
              && !matches!(
                  a,
                  Action::ToggleProjectMenu
@@ -513,7 +553,7 @@ diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
                      | Action::ToggleBodyMenu
                      | Action::Slide(..)
                      | Action::Cancel
-@@ -3212,6 +3213,7 @@
+@@ -3212,6 +3215,7 @@
                  self.persist_preferences();
                  self.redraw();
              }
@@ -521,7 +561,7 @@ diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
              Action::ToggleProjectMenu | Action::ToggleViewMenu | Action::ToggleBodyMenu => {
                  let menu = match a {
                      Action::ToggleProjectMenu => crate::chrome::Menu::Project,
-@@ -3525,6 +3527,9 @@
+@@ -3525,6 +3529,9 @@
                  self.scene_tools.folder_selected = false;
                  self.editor.playing = false;
                  self.authoring.editing = None;
@@ -531,7 +571,7 @@ diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
                  self.authoring.vertices.clear();
                  self.authoring.edges.clear();
                  self.authoring.faces.clear();
-@@ -4634,6 +4639,7 @@
+@@ -4634,6 +4641,7 @@
          self.start_pending_modeling_preview();
      }
      fn build_ui(&mut self) -> Ui {
@@ -539,7 +579,21 @@ diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
          if self.surface.tab == 1 && !self.material_tab_available() || self.surface.tab == 8 && !self.modifier_tab_available() || self.surface.tab==17 && !self.has_morph_panel() { self.set_properties_tab(0); }
          self.prune_path_edit();
          if self.camera_view.is_some_and(|id| {
-@@ -5084,7 +5090,7 @@
+@@ -4963,7 +4971,12 @@
+                     );
+                 }
+             }
+-            if self.surface.tab == 0 { self.draw_path_panel(&mut u, rx, rw); }
++            if self.surface.tab == 0 {
++                self.draw_path_panel(&mut u, rx, rw);
++                if let Some(y) = self.object_tools_start() {
++                    self.draw_object_construction_tools(&mut u, rx + 16., y + 6., rw - 32.);
++                }
++            }
+             self.draw_property_sections(&mut u, content_start);
+             // Clip both drawing and hit regions; scrolling never exposes hidden controls.
+             u.set_cursor(self.mouse);
+@@ -5084,7 +5097,7 @@
          self.draw_performance(&mut u);
          self.draw_report_dock(&mut u);
          if let Some(menu) = self.menu {
@@ -548,7 +602,7 @@ diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
                  &mut u,
                  [w, h],
                  [v[0], v[1], self.navigation_right() + 12., v[3]],
-@@ -5095,6 +5101,7 @@
+@@ -5095,6 +5108,7 @@
                  self.view().orthographic.is_some(),
                  &self.preferences,
              );
@@ -556,7 +610,7 @@ diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
          }
          self.draw_node_editor(&mut u);
          if let Some(dialog) = &self.dialog {
-@@ -5987,12 +5994,7 @@
+@@ -5987,12 +6001,7 @@
              let surface_owner=self.authoring.editing.filter(|&id| sampled.node(id)
                  .is_some_and(|n| n.modifiers.iter().any(|m|m.enabled && m.surface_effect().is_some())));
              if let Some(owner)=surface_owner {
@@ -702,6 +756,18 @@ diff --git a/crates/app/src/chrome.rs b/crates/app/src/chrome.rs
  }
  
  fn body_menu(
+diff --git a/crates/app/src/curve_binding_controls.rs b/crates/app/src/curve_binding_controls.rs
+--- a/crates/app/src/curve_binding_controls.rs
++++ b/crates/app/src/curve_binding_controls.rs
+@@ -89,7 +89,7 @@
+             BindingTarget::Node(id) if self.editor.project.node(id)?.camera.is_some() => Some(self.camera_panel_bottom()),
+             BindingTarget::Node(id) if self.editor.project.node(id)?.text.is_some() => Some(text_controls::PANEL_BOTTOM),
+             BindingTarget::Node(id) if self.editor.project.node(id)?.empty => Some(self.helper_panel_bottom()),
+-            BindingTarget::Node(_) => Some(self.object_shape_bottom().unwrap_or(602.)),
++            BindingTarget::Node(_) => Some(self.object_tools_start().map_or_else(|| self.object_shape_bottom().unwrap_or(602.), |y| y + 124.)),
+         }
+     }
+     pub(super) fn path_is_curve(&self) -> bool {
 diff --git a/crates/app/src/curve_binding_tests.rs b/crates/app/src/curve_binding_tests.rs
 --- a/crates/app/src/curve_binding_tests.rs
 +++ b/crates/app/src/curve_binding_tests.rs
@@ -1085,6 +1151,46 @@ diff --git a/crates/app/src/modeling_palette.rs b/crates/app/src/modeling_palett
          }
          self.modeling_properties_start() + self.modeling_dock_height()
      }
+@@ -291,16 +295,32 @@
+             }) + if self.authoring.knife.is_none() && self.modeling_tool_needs_confirmation() {44.} else {0.}
+         }) + self.tool_merge_height() + if self.authoring.modeling_tool == Some(M::Array) { super::modeling_live::array::CONTROLS_HEIGHT } else { 0. }
+     }
++    pub(super) fn object_tools_start(&self) -> Option<f32> {
++        if self.surface.tab != 0 || self.active_light_index().is_some() { return None; }
++        if let Some(id) = self.editor.selected {
++            let node = self.editor.project.node(id)?;
++            if node.mesh.is_none() || node.curve.is_some() || node.text.is_some() || self.rig_context() || self.selected_fx().is_some() {
++                return None;
++            }
++        }
++        Some(if self.editor.selected.is_some() { self.object_shape_bottom().unwrap_or(602.) } else { 212. })
++    }
++
++    pub(super) fn draw_object_construction_tools(&self, u: &mut Ui, x: f32, y: f32, w: f32) {
++        use ui::ConstructionAction as C;
++        for (i, (label, action, icon)) in [
++            ("Зеркало · Mirror", C::Mirror, Icon::Mirror),
++            ("Булева операция", C::Boolean, Icon::Boolean),
++            ("Кабель", C::Cable, Icon::Cable),
++        ].into_iter().enumerate() {
++            u.icon_button([x,y+i as f32*38.,w,32.],label,Action::Construction(action),false,icon);
++        }
++    }
++
+     pub(super) fn draw_modeling_palette(&self, u: &mut Ui, x: f32, w: f32) {
+         let p = u.palette();
+         if self.authoring.editing.is_none() {
+-            if self.selected_curve().is_some() {
+-                u.fitted_label([x, 182., w, 20.], "Точки и геометрия кривой — в объекте", 11., p.muted);
+-                u.icon_button([x, 218., w, 32.], "Свойства кривой", Action::SurfaceTab(0), false, Icon::Curve); return;
+-            }
+-            u.fitted_label([x, 182., w, 20.], "Инструменты объектов", 11., p.muted);
+-            for (i,(label,action,icon)) in [("Зеркало · Mirror",ui::ConstructionAction::Mirror,Icon::Mirror),("Булева операция",ui::ConstructionAction::Boolean,Icon::Boolean),("Кабель",ui::ConstructionAction::Cable,Icon::Cable)].into_iter().enumerate(){u.icon_button([x,210.+i as f32*38.,w,32.],label,Action::Construction(action),false,icon);}
+-
++            self.draw_object_construction_tools(u, x, 210., w);
+             return;
+         }
+         let count = match self.authoring.selection_mode {
 diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_controls.rs
 --- a/crates/app/src/modifier_controls.rs
 +++ b/crates/app/src/modifier_controls.rs
@@ -1234,7 +1340,7 @@ diff --git a/crates/app/src/properties.rs b/crates/app/src/properties.rs
 +    pub(super) fn object_geometry_tab(&self) -> u8 {
 +        let mesh_edit = self.authoring.editing.is_some() && self.authoring.editing == self.editor.selected;
 +        let curve_edit = self.curves.drawing || (self.curves.edit_points && self.selected_curve().is_some());
-+        if self.editor.mode == EditorMode::Scene && (mesh_edit || curve_edit) { 7 } else { 0 }
++        if self.editor.mode == EditorMode::Scene && (mesh_edit || curve_edit || self.construction.session.is_some()) { 7 } else { 0 }
      }
  
      pub(super) fn set_properties_tab(&mut self, tab: u8) {
@@ -1283,6 +1389,15 @@ diff --git a/crates/app/src/properties.rs b/crates/app/src/properties.rs
 diff --git a/crates/app/src/properties_tests.rs b/crates/app/src/properties_tests.rs
 --- a/crates/app/src/properties_tests.rs
 +++ b/crates/app/src/properties_tests.rs
+@@ -59,7 +59,7 @@
+                 a.height = height;
+                 a.scale = scale;
+                 a.preferences.theme = theme;
+-                for tab in [0, 1, 3, 6, 7] {
++                for tab in [0, 1, 3, 6, 8] {
+                     click(&mut a, Action::SurfaceTab(tab));
+                     a.inspector_scroll = a.inspector_max_scroll();
+                     let u = a.build_ui();
 @@ -77,7 +77,7 @@
                      let collapse = navigation.hits.iter().find(|h| h.action == Action::ToggleRightPanel).unwrap();
                      assert!(collapse.rect[1] >= toolbar[1] + toolbar[3]);
@@ -1370,7 +1485,26 @@ diff --git a/crates/app/src/property_sections.rs b/crates/app/src/property_secti
              ]),
              0 if self.selected_fx().is_some() => (2400,self.fx_property_groups()),
              0 if self.selected_helper().is_some() => (2300,vec![(171.,"Объект",0.),(526.,if self.selected_helper().unwrap().force_field.is_some() {"Силовое поле"}else{"Пустышка"},0.)]),
-@@ -310,7 +314,7 @@
+@@ -194,6 +198,7 @@
+             && self.editor.selected.and_then(|id|self.editor.project.node(id)).is_some();
+         if transform {starts[0].1="Объект";starts.insert(1,(240.,"Трансформация",0.));}
+         if self.surface.tab==0 && base==0 && self.object_shape_bottom().is_some() {starts.push((602.,"Параметры фигуры",0.));}
++        if let Some(y) = self.object_tools_start() { starts.push((y, "Инструменты объектов", 0.)); }
+         if let Some(start) = self.path_panel_start() { starts.push((start, "Привязка", 0.)); }
+         let gaps = self.property_empty_ranges();
+         let mut output = 171.;
+@@ -203,7 +208,9 @@
+             .filter(|(_, s)| s.0 < bottom)
+             .map(|(i, &(start, title, skip))| {
+                 let end = starts.get(i + 1).map_or(bottom, |s| s.0).min(bottom);
+-                let id = if self.surface.tab == 7 && i > 0 {
++                let id = if title == "Инструменты объектов" { 2830 }
++                else if self.surface.tab == 7 && title == "Геометрия" && self.selected_curve().is_some() { 1830 }
++                else if self.surface.tab == 7 && i > 0 {
+                     modeling_palette::PROPERTIES_SECTION
+                 } else if title=="Параметры фигуры" {2700} else if base==0 && title=="Привязка" {2} else if transform && i==1 {2100}
+                     else if base==600 && starts.len()==3 {match i {1=>602,2=>601,_=>600}}
+@@ -310,7 +317,7 @@
                  u.smooth_segment([cx, cy + 2.], [cx + 4., cy - 2.], 1.8, p.accent);
              }
              let mut indent = 22.;
@@ -1512,7 +1646,7 @@ diff --git a/crates/app/src/workspace26_tests.rs b/crates/app/src/workspace26_te
      a.animation_layers_scroll(10.);
      assert_eq!(a.animation.layers_offset, 0);
      a.animation_layers_scroll(-10.);
-@@ -212,3 +216,30 @@
+@@ -212,3 +216,33 @@
          transform.rotation
      );
  }
@@ -1538,10 +1672,13 @@ diff --git a/crates/app/src/workspace26_tests.rs b/crates/app/src/workspace26_te
 +        assert!(ruler[0] + ruler[2] < right[0]);
 +    }
 +    a.action(Action::Animation(crate::animation_timeline::TimelineControl::ToggleGraph));
++    assert!(a.animation.graph.open);
 +    a.mouse = [right[0]+4., right[1]+4.];
 +    assert!(!a.graph_pointer_down());
 +    a.action(Action::ToggleAnimationLayers);
 +    assert_eq!(a.timeline_geometry().rect, a.animation_dock_rect());
++    let ui = a.build_ui();
++    assert!(ui.action_point(&Action::ToggleAnimationLayers).is_some());
 +}
 diff --git a/crates/app/src/workspace40_tests.rs b/crates/app/src/workspace40_tests.rs
 --- a/crates/app/src/workspace40_tests.rs

@@ -1,5 +1,5 @@
 diff --git a/addons/blender/artforge_export/__init__.py b/addons/blender/artforge_export/__init__.py
-index 593114e..1443b90 100644
+index 593114e..662f323 100644
 --- a/addons/blender/artforge_export/__init__.py
 +++ b/addons/blender/artforge_export/__init__.py
 @@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
@@ -139,10 +139,19 @@ index 593114e..1443b90 100644
      ("*", "Open in 3D Artwork"): "Открыть в 3D Artwork",
      ("*", "Choose an output file"): "Выберите выходной файл",
      ("*", "Select objects to export"): "Выделите объекты для экспорта",
-@@ -306,6 +338,7 @@ def register():
+@@ -298,6 +330,7 @@ _RU = {
+ 
+ 
+ def register():
++    bpy.app.handlers.load_pre.append(rig_controls.stop_sessions)
+     bpy.app.translations.register(__package__, {"ru_RU": _RU})
+     bpy.utils.register_class(ArtForgePreferences)
+     bpy.utils.register_class(CheckArtForgeMaterials)
+@@ -306,6 +339,8 @@ def register():
  
  
  def unregister():
++    bpy.app.handlers.load_pre.remove(rig_controls.stop_sessions)
 +    rig_controls.stop_sessions()
      bpy.types.TOPBAR_MT_file_export.remove(menu_export)
      bpy.utils.unregister_class(ExportArtForge)
@@ -161,10 +170,10 @@ index 19f1aa0..0fd110f 100644
  maintainer = "ArtForge contributors"
 diff --git a/addons/blender/artforge_export/rig_controls.py b/addons/blender/artforge_export/rig_controls.py
 new file mode 100644
-index 0000000..ee1fd2a
+index 0000000..da97ff5
 --- /dev/null
 +++ b/addons/blender/artforge_export/rig_controls.py
-@@ -0,0 +1,273 @@
+@@ -0,0 +1,274 @@
 +# SPDX-License-Identifier: MIT
 +"""Author's viewport outlines and an opt-in, local, data-only pose session."""
 +from contextlib import contextmanager
@@ -284,7 +293,7 @@ index 0000000..ee1fd2a
 +                mesh = evaluated.to_mesh()
 +                try:
 +                    if mesh and 1 < len(mesh.vertices) <= MAX_VERTICES and 0 < len(mesh.edges) <= MAX_EDGES:
-+                        geometry = (list(map(lambda v: list(v.co), mesh.vertices)),
++                        geometry = ([list(v.co) for v in mesh.vertices],
 +                                    [list(edge.vertices) for edge in mesh.edges])
 +                finally:
 +                    evaluated.to_mesh_clear()
@@ -433,7 +442,8 @@ index 0000000..ee1fd2a
 +        self.work.cleanup()
 +
 +
-+def stop_sessions():
++@bpy.app.handlers.persistent
++def stop_sessions(*_args):
 +    for session in list(SESSIONS):
 +        if bpy.app.timers.is_registered(session.timer):
 +            bpy.app.timers.unregister(session.timer)

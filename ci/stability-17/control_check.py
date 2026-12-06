@@ -46,7 +46,7 @@ def matrix_of(n):
 errors = {str(i):max(abs(x-y) for x,y in zip(rc.columns(matrix_of(node_by_slot[i])),rc.columns(rc.matrix(rc.trs(m)))))
           for i,m in session.initial.items() if i in node_by_slot}
 result = {"joints":len(session.rig.bones),"widgets":len(session.rig.widgets),"morph_meshes":len(session.rig.meshes),
-          "max_bind_matrix_error":max(errors.values()),"worst_bind_joints":sorted(errors.items(),key=lambda x:-x[1])[:5],"edits":{}}
+          "max_bind_matrix_error":max(errors.values()),"worst_bind_joints":[[session.rig.bones[int(i)][1],v,node_by_slot[int(i)].get("translation"),rc.trs(session.initial[int(i)])["translation"]] for i,v in sorted(errors.items(),key=lambda x:-x[1])[:5]],"edits":{}}
 def save():
     (out / "controls.json").write_text(json.dumps(result,indent=2),encoding="utf-8")
 save()
@@ -93,8 +93,10 @@ for name,kind,vector,target in checks:
 exe = package / "3DArtWork.exe"
 if exe.exists() and os.environ.get("NATIVE_CONTROLS_QA"):
     def run(args):
+        from tempfile import TemporaryFile
+        so, se = TemporaryFile(), TemporaryFile()
         p=subprocess.Popen([str(exe),*map(str,args)], cwd=work, env=session.environment(),
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                           stdout=so, stderr=se)
         limit=time.monotonic()+120
         while p.poll() is None:
             session.poll()
@@ -102,7 +104,9 @@ if exe.exists() and os.environ.get("NATIVE_CONTROLS_QA"):
                 p.kill()
                 raise RuntimeError("Editor timed out: "+str(args[0]))
             time.sleep(.025)
-        stdout,stderr=p.communicate()
+        so.seek(0); se.seek(0)
+        stdout,stderr=so.read(),se.read()
+        so.close(); se.close()
         print(args[0],p.returncode,stderr.decode("utf8","replace")[-1400:],flush=True)
         assert p.returncode==0,(args,stderr[-1400:])
         return stdout

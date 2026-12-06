@@ -144,15 +144,18 @@ if exe.exists() and os.environ.get("NATIVE_CONTROLS_QA"):
                 if n.get("blender_rig",{}).get("input")}
         original={i:rc.channels(session.bone(i)) for i in inputs}
         try:
-            for i,t in inputs.items(): session.bone(i).matrix_basis=rc.matrix(t)
+            for i in sorted(inputs): session.bone(i).matrix_basis=rc.matrix(inputs[i])
             wanted=session.rig.capture()[0]
-            maxerr=0
+            errors=[]
             for n in stored["nodes"]:
                 s=n.get("blender_rig") or {}
                 if n["is_joint"] and s.get("slot") in wanted:
                     expected=rc.matrix(rc.trs(wanted[s["slot"]]))
                     actual=rc.matrix(n["transform"])
-                    maxerr=max(maxerr,max(abs(x-y) for x,y in zip(rc.columns(actual),rc.columns(expected))))
+                    err=max(abs(x-y) for x,y in zip(rc.columns(actual),rc.columns(expected)))
+                    errors.append((err,n["name"],s["slot"]))
+            maxerr=max(x[0] for x in errors)
+            result["edits"][name]["worst_pose_bones"]=sorted(errors,reverse=True)[:3]
             samples[name]=contours()
             result["edits"][name]["native_matrix_error"]=maxerr
             save()

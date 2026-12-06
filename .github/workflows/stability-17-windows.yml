@@ -11,6 +11,8 @@ permissions:
   actions: read
 jobs:
   build:
+    outputs:
+      native_reused: ${{ steps.reuse.outputs.reused }}
     runs-on: windows-2022
     timeout-minutes: 150
     steps:
@@ -79,6 +81,21 @@ jobs:
           "ARTWORK_ROOT=$root" >> $env:GITHUB_ENV
           "CARGO_TARGET_DIR=$env:RUNNER_TEMP\artwork-target" >> $env:GITHUB_ENV
 
+      - name: Get the previous native build for Blender-only changes
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: 3D-Artwork-0.48.3-Stability-17-Windows-x64
+          path: ${{ runner.temp }}/native-base
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: 47682529803
+      - name: Compare native build inputs
+        id: reuse
+        shell: pwsh
+        run: |
+          python ci/stability-17/reuse_native.py $env:ARTWORK_ROOT (Join-Path $env:RUNNER_TEMP 'native-base/3D-Artwork')
+          exit $LASTEXITCODE
+
       - name: Restore Windows dependencies
         uses: actions/cache/restore@v4
         with:
@@ -92,6 +109,7 @@ jobs:
             artwork-15-test-binaries-v4
             artwork-15-test-binaries-
       - name: Build the native release executable
+        if: steps.reuse.outputs.reused != 'true'
         shell: pwsh
         run: |
           Set-Location -LiteralPath $env:ARTWORK_ROOT
@@ -137,6 +155,9 @@ jobs:
           }
           Remove-Item -LiteralPath (Join-Path $checks 'self-check') -Recurse -Force
           $digest = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ('${{ steps.reuse.outputs.reused }}' -eq 'true') {
+            "All current native build inputs match verified build 47682529803." | Set-Content (Join-Path $checks 'native-base.txt')
+          }
           "$digest  3DArtWork.exe" | Set-Content -LiteralPath (Join-Path $env:ARTWORK_ROOT 'SHA256SUMS.txt') -Encoding ascii
           "GitHub Actions build $env:GITHUB_RUN_ID, revision $env:GITHUB_SHA" | Set-Content -LiteralPath (Join-Path $checks 'build.txt')
           "SHA-256 $digest" >> $env:GITHUB_STEP_SUMMARY
@@ -151,7 +172,7 @@ jobs:
           compression-level: 6
       - name: Cache compiled dependencies
         uses: actions/cache/save@v4
-        if: success()
+        if: success() && steps.reuse.outputs.reused != 'true'
         continue-on-error: true
         with:
           path: |
@@ -164,11 +185,33 @@ jobs:
     needs: build
     timeout-minutes: 90
     steps:
+      - name: Check native regressions from the identical verified build
+        id: previous
+        if: needs.build.outputs.native_reused == 'true'
+        continue-on-error: true
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const until = Date.now() + 25 * 60 * 1000;
+            while (Date.now() < until) {
+              const {data} = await github.rest.actions.listJobsForWorkflowRun({
+                owner: context.repo.owner, repo: context.repo.repo, run_id: 47682529803
+              });
+              const job = data.jobs.find(j => j.name === "tests");
+              if (job?.status === "completed") {
+                core.info("Identical native source, regression job " + job.id + ": " + job.conclusion);
+                core.setOutput("passed", String(job.conclusion === "success"));
+                return;
+              }
+              await new Promise(resolve => setTimeout(resolve, 15000));
+            }
       - uses: actions/download-artifact@v4
+        if: steps.previous.outputs.passed != 'true'
         with:
           name: 3D-Artwork-0.48.3-Stability-17-Windows-x64
           path: ${{ runner.temp }}/s17
       - name: Restore Windows dependencies
+        if: steps.previous.outputs.passed != 'true'
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -176,10 +219,12 @@ jobs:
             ${{ runner.temp }}/artwork-target
           key: artwork-17-blender-controls-v2
           restore-keys: |
+            artwork-17-blender-controls-v1
             artwork-16-rig-import-v1
             artwork-15-test-binaries-v4
             artwork-15-test-binaries-
       - name: Test authored skeletons, skinning, cameras, material import and FBX
+        if: steps.previous.outputs.passed != 'true'
         shell: pwsh
         run: |
           $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP "artwork-target"

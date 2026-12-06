@@ -1,0 +1,648 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 7224726..166d171 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,5 +1,12 @@
+ # 3D Artwork — изменения
+ 
++## 0.48.3 Stability 16
++
++- Сцены glTF/GLB со статическими мешами нулевого масштаба по всем трём осям открываются со скрытыми мешами. Имена объектов видны в отчёте импорта.
++- Стартовая камера учитывает положение скелета и ключи формы в первом кадре. Для FBX границы рассчитываются после восстановления иерархии. Команда кадрирования использует текущую позу.
++- В скелетах Auto-Rig Pro, экспортированных с одними деформирующими костями, распознаются взвешенные bend- и stretch-кости таза, позвоночника и конечностей.
++- Отчёт импорта указывает вершину с максимальной долей отброшенных весов в каждом затронутом примитиве.
++
+ ## 0.48.3 Stability 15
+ 
+ - Для текста доступны все 13 модификаторов. В стеке надписи можно менять порядок эффектов и редактировать буквы. На кривой модификаторы используют форму букв в текущем кадре. Начальный шаг линейного массива учитывает ширину надписи. При экспорте GLB сохраняется форма и положение букв в выбранном кадре.
+diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
+index ba4c102..a9d3cbc 100644
+--- a/crates/app/src/app.rs
++++ b/crates/app/src/app.rs
+@@ -2704,36 +2704,11 @@ impl App {
+         let Ok(e) = self.evaluated_interactive() else {
+             return;
+         };
+-        let mut min = Vec3::splat(f32::INFINITY);
+-        let mut max = Vec3::splat(f32::NEG_INFINITY);
+-        let assets: BTreeMap<_,_> = self.editor.project.meshes.iter().map(|m|(m.id,m)).collect();
+-        // Instances with the same linear transform differ only in translation.
+-        // Cache the exact extrema after rotation and scale, including skewed meshes.
+-        let mut extents = std::collections::HashMap::new();
+-        for n in &self.editor.project.nodes {
+-            if let Some(g) = e.global.get(&n.id) {
+-                if let Some(mesh) = e.modifier_meshes.get(&n.id).or_else(||e.text_meshes.get(&n.id)).or_else(||n.mesh.and_then(|m| assets.get(&m).copied())) {
+-                    if mesh.vertices.is_empty() { continue; }
+-                    let linear = glam::Mat3::from_mat4(*g);
+-                    let key = (mesh.vertices.revision(), linear.to_cols_array().map(f32::to_bits));
+-                    let (lo,hi) = *extents.entry(key).or_insert_with(|| {
+-                        mesh.vertices.iter().fold((Vec3::splat(f32::INFINITY),Vec3::splat(f32::NEG_INFINITY)), |(lo,hi),v| {
+-                            let p = linear * Vec3::from_array(v.position);
+-                            (lo.min(p), hi.max(p))
+-                        })
+-                    });
+-                    min = min.min(lo + g.w_axis.truncate());
+-                    max = max.max(hi + g.w_axis.truncate());
+-                } else if let Some(curve) = &n.curve {
+-                    for &point in &curve.points {
+-                        let p = g.transform_point3(Vec3::from_array(point)); min = min.min(p); max = max.max(p);
+-                    }
+-                } else {
+-                    let p = g.w_axis.truncate(); min = min.min(p); max = max.max(p);
+-                }
+-            }
+-        }
+-        if min.is_finite() {
++        let project = &self.editor.project;
++        let include_origins = !project.nodes.iter().any(|node| node.skin.is_some());
++        if let Ok(Some((min, max))) = poseforge_io::evaluated_scene_bounds(
++            project, &e, include_origins, &AtomicBool::new(false),
++        ) {
+             self.target = (min + max) * 0.5;
+             self.distance = (max - min).length().max(0.5) * 1.8;
+         }
+diff --git a/crates/app/src/locale/english.rs b/crates/app/src/locale/english.rs
+index 32fb223..ffde334 100644
+--- a/crates/app/src/locale/english.rs
++++ b/crates/app/src/locale/english.rs
+@@ -1,5 +1,6 @@
+ //! English workspace text. Numbered slots preserve dynamic values and their order.
+ pub(super) static LABELS: &[(&str, &str)] = &[
++    ("Auto-Rig Pro: деформирующая кость с ненулевыми весами в выбранном скелете", "Auto-Rig Pro: deform bone with nonzero weights in the selected skeleton"),
+     ("Для ручной правки UV преобразуйте текст в меш", "Convert text to a mesh to edit its UVs manually"),
+     ("UV-карта недоступна", "This UV map is unavailable"),
+     ("UV-карты", "UV maps"),
+@@ -3745,6 +3746,8 @@ pub(super) static LABELS: &[(&str, &str)] = &[
+ 
+ // Each mask selects nested system messages. All other slots are opaque user data or numbers.
+ pub(super) static MESSAGES: &[(&str, &str, u16)] = &[
++    ("{0} / {1}: для {2} вершин сохранены четыре самых сильных влияния костей, веса нормализованы; деформация может отличаться от исходной. Максимальная доля отброшенного веса: {3}% (вершина {4})", "{0} / {1}: kept the four strongest bone influences for {2} vertices and normalized their weights. Deformation may differ from the source. Largest discarded weight: {3}% (vertex {4})", 0),
++    ("Скрыты меши с нулевым масштабом по трём осям: {0}. Объекты: {1}", "Meshes hidden because all three scale axes are zero: {0}. Objects: {1}", 0),
+     ("Воспроизведение остановлено: {0}", "Playback stopped: {0}", 1),
+     ("Не удалось инициализировать системное окно выбора файла: {0}", "Cannot initialize the system file chooser: {0}", 0),
+     ("Не удалось создать системное окно выбора файла: {0}", "Cannot create the system file chooser: {0}", 0),
+diff --git a/crates/app/src/locale/translations.rs b/crates/app/src/locale/translations.rs
+index f2818b4..a717a83 100644
+--- a/crates/app/src/locale/translations.rs
++++ b/crates/app/src/locale/translations.rs
+@@ -1,6 +1,9 @@
+ //! Offline UI catalog keyed by the shared English message. Columns are de, ko, ja and zh-Hans.
+ #[rustfmt::skip]
+ pub(super) static TEXT: &[(&str, [&str; 4])] = &[
++    ("{0} / {1}: kept the four strongest bone influences for {2} vertices and normalized their weights. Deformation may differ from the source. Largest discarded weight: {3}% (vertex {4})", ["{0} / {1}: Die vier stärksten Knocheneinflüsse für {2} Vertices wurden beibehalten und normalisiert. Die Verformung kann abweichen. Größter verworfener Gewichtsanteil: {3}% (Vertex {4})", "{0} / {1}: 정점 {2}개의 가장 큰 본 가중치 4개를 유지하고 정규화했습니다. 변형이 달라질 수 있습니다. 제외된 최대 비율: {3}% (정점 {4})", "{0} / {1}: 頂点 {2} 個で上位 4 本のボーンの影響を保持して正規化しました。変形が異なる場合があります。除外したウェイトの最大値: {3}% (頂点 {4})", "{0} / {1}：为 {2} 个顶点保留权重最大的四根骨骼并归一化权重。变形可能有所不同。丢弃权重占比的最大值为 {3}%（顶点 {4}）"]),
++    ("Meshes hidden because all three scale axes are zero: {0}. Objects: {1}", ["Wegen Nullskalierung auf allen drei Achsen ausgeblendete Meshes: {0}. Objekte: {1}", "세 축의 스케일이 모두 0이어서 숨긴 메시: {0}. 오브젝트: {1}", "全軸のスケールが 0 のため非表示にしたメッシュ: {0}。オブジェクト: {1}", "三个轴的缩放均为零而隐藏的网格数：{0}。对象：{1}"]),
++    ("Auto-Rig Pro: deform bone with nonzero weights in the selected skeleton", ["Auto-Rig Pro: Deformationsknochen mit Gewichtung im gewählten Skelett", "Auto-Rig Pro: 선택한 스켈레톤에서 가중치가 0보다 큰 변형 본", "Auto-Rig Pro: 選択したスケルトンでウェイトが割り当てられた変形ボーン", "Auto-Rig Pro：所选骨架中有非零权重的变形骨骼"]),
+     ("Convert text to a mesh to edit its UVs manually", ["Text in ein Mesh umwandeln, um seine UVs manuell zu bearbeiten", "UV를 직접 편집하려면 텍스트를 메시로 변환하세요", "UVを手動で編集するにはテキストをメッシュに変換してください", "将文本转换为网格以手动编辑 UV"]),
+     ("This UV map is unavailable", ["Diese UV-Karte ist nicht verfügbar", "이 UV 맵을 사용할 수 없습니다", "このUVマップは使用できません", "此 UV 贴图不可用"]),
+     ("UV maps", ["UV-Karten", "UV 맵", "UVマップ", "UV 贴图"]),
+diff --git a/crates/app/src/model_import.rs b/crates/app/src/model_import.rs
+index 2e029b6..8706df9 100644
+--- a/crates/app/src/model_import.rs
++++ b/crates/app/src/model_import.rs
+@@ -59,7 +59,8 @@ pub(super) fn prepare_import(
+         } else {
+             IoError::Invalid(e.to_string())
+         })?;
+-    let framing = poseforge_io::imported_scene_bounds(&after, &evaluated.global, true, cancel)?
++    let include_origins = !after.nodes.iter().any(|node| node.skin.is_some());
++    let framing = poseforge_io::evaluated_scene_bounds(&after, &evaluated, include_origins, cancel)?
+         .map(|(min, max)| ((min + max) * 0.5, (max - min).length().max(0.5) * 1.8));
+     progress(0.97, "Подготовка выбора объектов");
+     let picks = crate::picking::prepare_picks(&after, &evaluated, &after.nodes[before.nodes.len()..], cancel);
+diff --git a/crates/core/src/humanoid.rs b/crates/core/src/humanoid.rs
+index 0235e4e..288f818 100644
+--- a/crates/core/src/humanoid.rs
++++ b/crates/core/src/humanoid.rs
+@@ -565,6 +565,7 @@ fn refine_auto_rig_pro(project: &Project, report: &mut DetectionReport) {
+         .collect();
+     let named: Vec<_> = joints.iter().map(|n| (n.id, bare_name(&n.name))).collect();
+     if !named.iter().any(|(_, n)| n == "root.x") || !named.iter().any(|(_, n)| n == "spine_01.x") {
++        refine_weighted_bend_rig(project, report, &named);
+         return;
+     }
+     let spine: Vec<_> = named
+@@ -606,6 +607,53 @@ fn refine_auto_rig_pro(project: &Project, report: &mut DetectionReport) {
+     }
+ }
+ 
++// ARP can export only deforming bones. Its bend/stretch names then carry
++// real weights, even though the same prefix also labels thousands of controls.
++fn refine_weighted_bend_rig(
++    project: &Project, report: &mut DetectionReport, scoped: &[(NodeId, String)],
++) {
++    if !scoped.iter().any(|(_, name)| name == "c_root_bend.x")
++        || !scoped.iter().any(|(_, name)| name == "c_spine_01_bend.x") {
++        return;
++    }
++    let spine_index = |name: &str| {
++        name.strip_prefix("c_spine_")?.strip_suffix("_bend.x")?.parse::<u32>().ok()
++            .filter(|i| (1..=32).contains(i))
++    };
++    let last_spine = scoped.iter().filter_map(|(_, name)| spine_index(name)).max();
++    let mut aliases = Vec::new();
++    for (id, name) in scoped {
++        let role = match name.as_str() {
++            "c_root_bend.x" => BoneRole::Pelvis,
++            "c_spine_01_bend.x" => BoneRole::Spine,
++            "c_arm_stretch.l" => BoneRole::LeftUpperArm,
++            "c_arm_stretch.r" => BoneRole::RightUpperArm,
++            "c_forearm_stretch.l" => BoneRole::LeftForearm,
++            "c_forearm_stretch.r" => BoneRole::RightForearm,
++            "c_thigh_stretch.l" => BoneRole::LeftThigh,
++            "c_thigh_stretch.r" => BoneRole::RightThigh,
++            "c_leg_stretch.l" => BoneRole::LeftShin,
++            "c_leg_stretch.r" => BoneRole::RightShin,
++            name if spine_index(name).is_some_and(|i| i > 1 && Some(i) == last_spine) => BoneRole::Chest,
++            _ => continue,
++        };
++        aliases.push((*id, role));
++    }
++    let weighted = weighted_joints(project, &aliases.iter().map(|(id, _)| *id).collect());
++    for (id, role) in aliases.into_iter().filter(|(id, _)| weighted.contains(id)) {
++        let candidates = report.candidates.get_mut(&role).unwrap();
++        let reason = "Auto-Rig Pro: деформирующая кость с ненулевыми весами в выбранном скелете";
++        if let Some(candidate) = candidates.iter_mut().find(|c| c.node == id) {
++            candidate.confidence = BoneConfidence::High;
++            candidate.reason = reason.into();
++        } else if let Some(node) = project.node(id) {
++            candidates.push(BoneCandidate {
++                node: id, name: node.name.clone(), confidence: BoneConfidence::High, reason: reason.into(),
++            });
++        }
++    }
++}
++
+ pub(crate) fn is_descendant(
+     project: &Project,
+     id: NodeId,
+diff --git a/crates/core/src/lib.rs b/crates/core/src/lib.rs
+index eb36749..c91cbbd 100644
+--- a/crates/core/src/lib.rs
++++ b/crates/core/src/lib.rs
+@@ -9,7 +9,7 @@ mod cable;
+ mod specials;
+ mod modifier_handles;
+ pub use modifier_handles::{ModifierBounds, ModifierGrip, ModifierGripBasis, ModifierGripPoint};
+-pub use specials::{SpecialEffect, SpecialFrame, SpecialKind, SpecialParameter, SpecialRuntime, WrapProfile, WrapOrigins, WrapCoverage, WrapDirection, WrapSide, WebSettings, ScatterSource};
++pub use specials::{posed_world_bounds, SpecialEffect, SpecialFrame, SpecialKind, SpecialParameter, SpecialRuntime, WrapProfile, WrapOrigins, WrapCoverage, WrapDirection, WrapSide, WebSettings, ScatterSource};
+ pub use cable::{CableKind,CableSettings};
+ mod cable_route;
+ pub use cable_route::{CableGuide,CableRoute,MAX_CABLE_GUIDES};
+diff --git a/crates/core/src/specials.rs b/crates/core/src/specials.rs
+index d82693a..50ff66c 100644
+--- a/crates/core/src/specials.rs
++++ b/crates/core/src/specials.rs
+@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
+ 
+ mod surface;
+ pub(crate) use surface::{Pose, PoseStamp};
++pub use surface::posed_world_bounds;
+ mod geometry;
+ mod coating;
+ mod paint_mask;
+diff --git a/crates/core/src/specials/surface.rs b/crates/core/src/specials/surface.rs
+index be41739..8b4d595 100644
+--- a/crates/core/src/specials/surface.rs
++++ b/crates/core/src/specials/surface.rs
+@@ -297,6 +297,20 @@ impl<'a> Pose<'a> {
+     }
+ }
+ 
++/// Bounds in the same pose as the renderer, including sampled morph weights.
++pub fn posed_world_bounds(
++    mesh: &Mesh, node: &Node, globals: &BTreeMap<u64, Mat4>,
++    weights: &[f32], cancel: &AtomicBool,
++) -> Result<crate::ModifierBounds, CoreError> {
++    let mut pose = Pose::new(mesh, node, globals);
++    pose.weights = weights;
++    let world = globals.get(&node.id).copied().unwrap_or(Mat4::IDENTITY);
++    crate::ModifierBounds::from_points(
++        (0..mesh.vertices.len()).map(|index| world.transform_point3(pose.vertex(index).0)),
++        cancel,
++    )
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/crates/core/tests/humanoid.rs b/crates/core/tests/humanoid.rs
+index 7748155..0ca742f 100644
+--- a/crates/core/tests/humanoid.rs
++++ b/crates/core/tests/humanoid.rs
+@@ -442,3 +442,28 @@ fn mixed_skinned_and_unskinned_characters_stay_independent() {
+         .values()
+         .all(|id| *id > 100 && *id < 1000));
+ }
++
++#[test]
++fn deform_only_arp_bones_require_real_weights_and_keep_controls_out() {
++    let mut p = arp_character();
++    let renames = [
++        (2, "c_root_bend.x"), (3, "c_spine_01_bend.x"), (4, "c_spine_02_bend.x"),
++        (7, "c_arm_stretch.l"), (8, "c_forearm_stretch.l"), (10, "c_arm_stretch.r"),
++        (11, "c_forearm_stretch.r"), (13, "c_thigh_stretch.l"), (14, "c_leg_stretch.l"),
++        (16, "c_thigh_stretch.r"), (17, "c_leg_stretch.r"),
++    ];
++    for (id, name) in renames {p.node_mut(id).unwrap().name = format!("Character|{name}");}
++    assert_eq!(detect_humanoid(&p, Some(1)).resolved.assignments.len(), 6);
++    let mut mesh = box_mesh(100, "Body", Vec3::ONE, None);
++    for (i, v) in mesh.vertices.iter_mut().enumerate() {
++        v.joints = [(i % renames.len()) as u32, 0, 0, 0]; v.weights = [1., 0., 0., 0.];
++    }
++    let mut body = Node::new(101, "Body"); body.mesh = Some(100);
++    body.skin = Some(Skin {joints:renames.iter().map(|(id,_)|*id).collect(), inverse_bind_matrices:vec![Mat4::IDENTITY;renames.len()]});
++    p.meshes.push(mesh); p.nodes.push(body);
++    p.nodes.push(joint(102, "c_arm_stretch.l.001", 7));
++    let report = detect_humanoid(&p, Some(1));
++    assert_eq!(report.resolved.assignments.len(), 17);
++    assert_eq!(report.resolved.assignments[&BoneRole::LeftUpperArm], 7);
++    assert_eq!(report.resolved.assignments[&BoneRole::Chest], 4);
++}
+diff --git a/crates/io/src/fbx.rs b/crates/io/src/fbx.rs
+index 08f3fe9..933c740 100644
+--- a/crates/io/src/fbx.rs
++++ b/crates/io/src/fbx.rs
+@@ -148,7 +148,7 @@ pub(crate) fn import_fbx(
+     }
+     intermediate.rewind()?;
+     let file = gltf::Gltf::from_reader(BufReader::new(intermediate))?;
+-    let mut imported = import_gltf_document(path, file, cancel, |p, label| {
++    let mut imported = import_gltf_document(path, file, false, cancel, |p, label| {
+         progress(0.45 + p * 0.55, label)
+     })?;
+     hierarchy.restore(&mut imported.project);
+@@ -159,6 +159,10 @@ pub(crate) fn import_fbx(
+         .project
+         .validate()
+         .map_err(|err| IoError::Invalid(err.to_string()))?;
++    // Axis conversion and skin reattachment change the space used for framing.
++    if imported.project.active_camera.is_none() {
++        crate::import::frame_project(&mut imported.project, cancel)?;
++    }
+     imported.report.missing_textures.extend(missing);
+     if dropped > 0 {
+         imported
+diff --git a/crates/io/src/import.rs b/crates/io/src/import.rs
+index cc1f4c3..7dcc565 100644
+--- a/crates/io/src/import.rs
++++ b/crates/io/src/import.rs
+@@ -28,12 +28,24 @@ pub struct ImportReport {
+     #[serde(default)]
+     pub lights: usize,
+     pub vertices: usize,
++    #[serde(default)]
++    pub skin_reductions: Vec<SkinReduction>,
+     pub missing_textures: Vec<String>,
+     pub warnings: Vec<String>,
+     /// Detailed original-to-final dimensions, without repeated intermediate sizes.
+     #[serde(default)]
+     pub texture_reductions: Vec<crate::TextureReduction>,
+ }
++/// Primitive and vertex indices refer to the zero-based interchange streams.
++#[derive(Debug, Clone, Serialize, Deserialize)]
++pub struct SkinReduction {
++    pub mesh: String,
++    pub primitive: usize,
++    pub affected_vertices: usize,
++    pub worst_vertex: usize,
++    pub max_dropped_fraction: f64,
++}
++
+ impl ImportReport {
+     pub(crate) fn record_texture_reductions(&mut self, changes: Vec<crate::TextureReduction>) {
+         for change in changes {
+@@ -108,12 +120,13 @@ pub fn import_gltf_with_progress(
+         IoError::Invalid(format!("Не удалось прочитать модель «{name}». Проверьте, что файл загружен полностью, или экспортируйте его из Blender заново."))
+     })?;
+     drop(read);
+-    import_gltf_document(path, parsed, cancelled, progress)
++    import_gltf_document(path, parsed, true, cancelled, progress)
+ }
+ 
+ pub(crate) fn import_gltf_document(
+     path: &Path,
+     file: gltf::Gltf,
++    frame_on_import: bool,
+     cancelled: &AtomicBool,
+     mut progress: impl FnMut(f32, &str),
+ ) -> Result<ImportResult> {
+@@ -580,11 +593,16 @@ pub(crate) fn import_gltf_document(
+                 skin_limits.get(&source.index()).copied(),
+                 cancelled,
+             )?;
+-            if reduced > 0 {
++            if reduced.count > 0 {
++                let name = source.name().unwrap_or("Mesh");
+                 report.warnings.push(format!(
+-                    "{} / {}: для {reduced} вершин сохранены четыре самых сильных влияния костей, веса нормализованы; деформация может отличаться от исходной",
+-                    source.name().unwrap_or("Mesh"), primitive_index + 1,
++                    "{} / {}: для {} вершин сохранены четыре самых сильных влияния костей, веса нормализованы; деформация может отличаться от исходной. Максимальная доля отброшенного веса: {:.2}% (вершина {})",
++                    name, primitive_index + 1, reduced.count, 100. * reduced.max_dropped_fraction, reduced.worst_vertex,
+                 ));
++                report.skin_reductions.push(SkinReduction {
++                    mesh: name.into(), primitive: primitive_index, affected_vertices: reduced.count,
++                    worst_vertex: reduced.worst_vertex, max_dropped_fraction: reduced.max_dropped_fraction,
++                });
+             }
+             let original_indices = if let Some(indices) = reader.read_indices() {
+                 collect_checked(indices.into_u32(), cancelled)?
+@@ -661,10 +679,31 @@ pub(crate) fn import_gltf_document(
+         .skins()
+         .flat_map(|s| s.joints().map(|j| j.index() as u64 + 1).collect::<Vec<_>>())
+         .collect();
++    let animated_scales: BTreeSet<_> = doc.animations().flat_map(|animation| animation.channels())
++        .filter(|channel| channel.target().property() == gltf::animation::Property::Scale)
++        .map(|channel| channel.target().node().index()).collect();
++    let mut collapsed_names = Vec::new();
+     let mut morph_nodes: BTreeMap<usize, Vec<u64>> = BTreeMap::new();
+     for source in doc.nodes() {
+         check()?;
+-        let (translation, rotation, scale) = source.transform().decomposed();
++        let id = source.index() as u64 + 1;
++        let original = Mat4::from_cols_array_2d(&source.transform().matrix());
++        // A static mesh whose three axes are exactly zero draws no surface.
++        // Visibility can represent this without making editor transforms singular.
++        let collapsed = Mat3::from_mat4(original) == Mat3::ZERO
++            && source.mesh().is_some() && source.skin().is_none()
++            && source.camera().is_none() && source.light().is_none()
++            && source.children().next().is_none() && !joint_ids.contains(&id)
++            && !animated_scales.contains(&source.index());
++        let (translation, rotation, scale) = if collapsed {
++            let rotation = match source.transform() {
++                gltf::scene::Transform::Decomposed { rotation, .. } => rotation,
++                gltf::scene::Transform::Matrix { .. } => Quat::IDENTITY.to_array(),
++            };
++            (original.w_axis.truncate().to_array(), rotation, Vec3::ONE.to_array())
++        } else {
++            source.transform().decomposed()
++        };
+         let rotation = Quat::from_array(rotation);
+         if !rotation.is_finite() || rotation.length_squared() < 1e-8 {
+             return invalid("Некорректный кватернион узла glTF");
+@@ -675,8 +714,7 @@ pub(crate) fn import_gltf_document(
+             scale: Vec3::from_array(scale),
+         };
+         // Decomposing matrices with shear would silently alter the model.
+-        let original = Mat4::from_cols_array_2d(&source.transform().matrix());
+-        if original
++        if !collapsed && original
+             .to_cols_array()
+             .iter()
+             .zip(transform.matrix().to_cols_array())
+@@ -684,8 +722,12 @@ pub(crate) fn import_gltf_document(
+         {
+             return invalid("Матрица узла содержит shear или неразложимую трансформацию; примените трансформации перед экспортом");
+         }
+-        let id = source.index() as u64 + 1;
+         let mut node = Node::new(id, source.name().unwrap_or("Объект"));
++        if collapsed {
++            node.visible = false;
++            node.render_visible = false;
++            collapsed_names.push(node.name.clone());
++        }
+         node.parent = parents.get(&source.index()).map(|i| *i as u64 + 1);
+         node.transform = transform;
+         node.is_joint = joint_ids.contains(&id);
+@@ -742,6 +784,10 @@ pub(crate) fn import_gltf_document(
+         }
+         project.nodes.push(node);
+     }
++    if !collapsed_names.is_empty() {
++        let sample = collapsed_names.iter().take(4).map(String::as_str).collect::<Vec<_>>().join(", ");
++        report.warnings.push(format!("Скрыты меши с нулевым масштабом по трём осям: {}. Объекты: {sample}", collapsed_names.len()));
++    }
+     if doc.scenes().len() > 1 {
+         report.warnings.push(
+             "Файл содержит несколько сцен: в прототип импортированы все узлы документа".into(),
+@@ -954,7 +1000,7 @@ pub(crate) fn import_gltf_document(
+             project.active_camera = Some(id);
+         }
+     }
+-    if project.active_camera.is_none() {
++    if frame_on_import && project.active_camera.is_none() {
+         frame_project(&mut project, cancelled)?;
+     }
+     check()?;
+@@ -1168,7 +1214,7 @@ fn decode_gltf_image(
+         }
+     }
+ }
+-/// Exact rest-mesh bounds used by model import and the editor's framing step.
++/// World bounds at the supplied transforms and the stored morph weights.
+ /// Translated instances reuse extrema whenever their linear transforms match.
+ pub fn imported_scene_bounds(
+     project: &Project,
+@@ -1176,6 +1222,23 @@ pub fn imported_scene_bounds(
+     include_empty_nodes: bool,
+     cancel: &AtomicBool,
+ ) -> Result<Option<(Vec3, Vec3)>> {
++    scene_bounds(project, globals, None, include_empty_nodes, cancel)
++}
++
++/// Use the same first-clip pose, shape keys and generated meshes as the viewport.
++pub fn evaluated_scene_bounds(
++    project: &Project, evaluated: &poseforge_core::EvaluatedScene,
++    include_empty_nodes: bool, cancel: &AtomicBool,
++) -> Result<Option<(Vec3, Vec3)>> {
++    scene_bounds(project, &evaluated.global, Some(evaluated), include_empty_nodes, cancel)
++}
++
++fn scene_bounds(
++    project: &Project, globals: &BTreeMap<u64, Mat4>, evaluated: Option<&poseforge_core::EvaluatedScene>,
++    include_empty_nodes: bool, cancel: &AtomicBool,
++) -> Result<Option<(Vec3, Vec3)>> {
++    if cancel.load(Ordering::Relaxed) { return Err(IoError::Cancelled); }
++    let visible = project.visible_node_ids(false);
+     let meshes: BTreeMap<_, _> = project.meshes.iter().map(|mesh| (mesh.id, mesh)).collect();
+     let mut bounds = BTreeMap::new();
+     let mut min = Vec3::splat(f32::INFINITY);
+@@ -1184,11 +1247,24 @@ pub fn imported_scene_bounds(
+         if cancel.load(Ordering::Relaxed) {
+             return Err(IoError::Cancelled);
+         }
++        if !visible.contains(&node.id) { continue; }
+         let Some(&world) = globals.get(&node.id) else { continue };
+         let offset = world.w_axis.truncate();
+-        if let Some(mesh) = node.mesh.and_then(|id| meshes.get(&id)) {
++        let mesh = evaluated.and_then(|scene| scene.modifier_meshes.get(&node.id).or_else(|| scene.text_meshes.get(&node.id)))
++            .or_else(|| node.mesh.and_then(|id| meshes.get(&id).copied()));
++        if let Some(mesh) = mesh {
++            if mesh.vertices.is_empty() { continue; }
++            let weights = evaluated.and_then(|scene| scene.morph_weights.get(&node.id))
++                .map(Vec::as_slice).unwrap_or(&node.morph_weights);
++            if node.skin.is_some() || weights.iter().any(|w| *w != 0.) {
++                let posed = poseforge_core::posed_world_bounds(mesh, node, globals, weights, cancel)
++                    .map_err(|error| if cancel.load(Ordering::Relaxed) { IoError::Cancelled } else { IoError::Invalid(error.to_string()) })?;
++                min = min.min(posed.min);
++                max = max.max(posed.max);
++                continue;
++            }
+             let linear = Mat3::from_mat4(world);
+-            let key = (mesh.id, linear.to_cols_array().map(f32::to_bits));
++            let key = (mesh.vertices.revision(), linear.to_cols_array().map(f32::to_bits));
+             let (lo, hi) = match bounds.entry(key) {
+                 std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
+                 std::collections::btree_map::Entry::Vacant(entry) => {
+@@ -1207,6 +1283,12 @@ pub fn imported_scene_bounds(
+             };
+             min = min.min(lo + offset);
+             max = max.max(hi + offset);
++        } else if let Some(curve) = &node.curve {
++            for point in &curve.points {
++                let p = world.transform_point3(Vec3::from_array(*point));
++                min = min.min(p);
++                max = max.max(p);
++            }
+         } else if include_empty_nodes {
+             min = min.min(offset);
+             max = max.max(offset);
+@@ -1216,10 +1298,15 @@ pub fn imported_scene_bounds(
+ }
+ 
+ pub(crate) fn frame_project(project: &mut Project, cancel: &AtomicBool) -> Result<()> {
+-    let globals = project
+-        .global_transforms()
+-        .map_err(|e| IoError::Invalid(e.to_string()))?;
+-    if let Some((min, max)) = imported_scene_bounds(project, &globals, false, cancel)? {
++    let bounds = if project.clips.is_empty() {
++        let globals = project.global_transforms().map_err(|e| IoError::Invalid(e.to_string()))?;
++        imported_scene_bounds(project, &globals, false, cancel)?
++    } else {
++        let first = poseforge_core::evaluate_base(project, Some(0), 0., &BTreeMap::new())
++            .map_err(|e| IoError::Invalid(e.to_string()))?;
++        evaluated_scene_bounds(project, &first, false, cancel)?
++    };
++    if let Some((min, max)) = bounds {
+         let center = (min + max) * 0.5;
+         let radius = (max - min).length().max(0.1) * 0.5;
+         project.camera.target = center;
+diff --git a/crates/io/src/lib.rs b/crates/io/src/lib.rs
+index efba515..db55fc8 100644
+--- a/crates/io/src/lib.rs
++++ b/crates/io/src/lib.rs
+@@ -15,7 +15,7 @@ mod skin_weights;
+ mod texture;
+ mod png_rows;
+ 
+-pub use import::{import_gltf, import_gltf_with_progress, imported_scene_bounds, ImportReport, ImportResult};
++pub use import::{import_gltf, import_gltf_with_progress, imported_scene_bounds, evaluated_scene_bounds, SkinReduction, ImportReport, ImportResult};
+ pub use obj::{import_obj, import_obj_with_progress};
+ pub use fbx::export_fbx_at;
+ pub use project::{is_project_path, load_project, load_project_bytes, merge_project, save_project};
+diff --git a/crates/io/src/skin_weights.rs b/crates/io/src/skin_weights.rs
+index 419d4c6..9adcb51 100644
+--- a/crates/io/src/skin_weights.rs
++++ b/crates/io/src/skin_weights.rs
+@@ -9,13 +9,20 @@ use std::{
+ 
+ pub(crate) const MAX_INFLUENCE_SETS: usize = 32;
+ 
++#[derive(Default)]
++pub(crate) struct Reduction {
++    pub count: usize,
++    pub worst_vertex: usize,
++    pub max_dropped_fraction: f64,
++}
++
+ pub(crate) fn read(
+     primitive: &gltf::Primitive<'_>,
+     buffers: &[gltf::buffer::Data],
+     vertices: &mut [Vertex],
+     joint_limit: Option<usize>,
+     cancel: &AtomicBool,
+-) -> Result<usize> {
++) -> Result<Reduction> {
+     let sets: BTreeSet<_> = primitive
+         .attributes()
+         .filter_map(|(semantic, _)| match semantic {
+@@ -27,7 +34,7 @@ pub(crate) fn read(
+         if joint_limit.is_some() {
+             return Err(IoError::Invalid("У skinned mesh отсутствуют JOINTS/WEIGHTS; экспортируйте веса привязки вместе со скелетом".into()));
+         }
+-        return Ok(0);
++        return Ok(Reduction::default());
+     }
+     if sets.len() > MAX_INFLUENCE_SETS {
+         return Err(IoError::Limit(
+@@ -53,7 +60,7 @@ pub(crate) fn read(
+         streams.push((joints, weights));
+     }
+     let mut influences = Vec::<(u32, f64)>::with_capacity(streams.len() * 4);
+-    let mut reduced = 0;
++    let mut reduced = Reduction::default();
+     for (index, vertex) in vertices.iter_mut().enumerate() {
+         if index.is_multiple_of(1024) && cancel.load(Ordering::Relaxed) {
+             return Err(IoError::Cancelled);
+@@ -99,8 +106,15 @@ pub(crate) fn read(
+         }
+         influences.truncate(unique);
+         if unique > 4 {
+-            reduced += 1;
++            reduced.count += 1;
+             influences.select_nth_unstable_by(4, |a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
++            let dropped: f64 = influences[4..].iter().map(|(_, weight)| weight).sum();
++            let kept: f64 = influences[..4].iter().map(|(_, weight)| weight).sum();
++            let fraction = dropped / (dropped + kept);
++            if fraction > reduced.max_dropped_fraction {
++                reduced.max_dropped_fraction = fraction;
++                reduced.worst_vertex = index;
++            }
+             influences.truncate(4);
+         }
+         influences.sort_unstable_by_key(|&(joint, _)| joint);
+diff --git a/crates/io/tests/skin_import.rs b/crates/io/tests/skin_import.rs
+index 817c34b..3e80300 100644
+--- a/crates/io/tests/skin_import.rs
++++ b/crates/io/tests/skin_import.rs
+@@ -307,6 +307,9 @@ fn strongest_four_across_all_sets_keep_the_rig_pose_and_roundtrip() {
+     assert_eq!(imported.report.joints, 8);
+     assert_eq!(imported.report.clips, 1);
+     assert_eq!(imported.report.warnings.len(), 1);
++    let detail = &imported.report.skin_reductions[0];
++    assert_eq!((detail.affected_vertices, detail.primitive, detail.worst_vertex), (3, 0, 0));
++    assert!(detail.max_dropped_fraction > 0. && detail.max_dropped_fraction < 0.5);
+     assert!(imported.report.warnings[0].contains("для 3 вершин"));
+     assert!(imported.report.warnings[0].contains("деформация может отличаться"));
+     let mut project = Project::default();
+@@ -376,3 +379,41 @@ fn too_many_weight_sets_are_bounded_before_buffer_io() {
+     let error = import_gltf(dir.path().join("rig.gltf")).unwrap_err();
+     assert!(matches!(error, IoError::Limit(_)), "{error}");
+ }
++
++#[test]
++fn collapsed_static_mesh_leaf_stays_hidden_without_changing_the_rig() {
++    let dir = tempfile::tempdir().unwrap();
++    let mut doc = fixture(dir.path(), 1, false);
++    let helper = json!({"name":"Guide","mesh":0,"translation":[1000,0,0],"scale":[0,0,0]});
++    doc["nodes"].as_array_mut().unwrap().push(helper);
++    doc["scenes"][0]["nodes"].as_array_mut().unwrap().push(json!(3));
++    write(dir.path(), &doc);
++    let imported = import_gltf(dir.path().join("rig.gltf")).unwrap();
++    let guide = imported.project.nodes.iter().find(|n| n.name == "Guide").unwrap();
++    assert!(guide.mesh.is_some() && !guide.visible && !guide.render_visible);
++    assert!(imported.report.warnings.iter().any(|w| w.contains("Guide")));
++    assert!((imported.project.camera.target - Vec3::new(0.5, 0.5, 0.)).length() < 1e-4);
++    doc["nodes"][3].as_object_mut().unwrap().remove("scale");
++    doc["nodes"][3].as_object_mut().unwrap().remove("translation");
++    doc["nodes"][3]["matrix"] = json!([0,0,0,0, 0,0,0,0, 0,0,0,0, 1000,0,0,1]);
++    write(dir.path(), &doc);
++    assert!(import_gltf(dir.path().join("rig.gltf")).unwrap().project.nodes.iter().any(|n| n.name == "Guide" && !n.render_visible));
++    doc["nodes"][1]["scale"] = json!([0,0,0]);
++    write(dir.path(), &doc);
++    assert!(import_gltf(dir.path().join("rig.gltf")).is_err());
++}
++
++#[test]
++fn initial_camera_fits_skinned_vertices_in_the_first_animated_pose() {
++    let dir = tempfile::tempdir().unwrap();
++    let mut doc = fixture(dir.path(), 1, false);
++    doc["nodes"][2]["translation"] = json!([500,0,0]);
++    doc["nodes"][1]["translation"] = json!([0,80,0]);
++    write(dir.path(), &doc);
++    let p = import_gltf(dir.path().join("rig.gltf")).unwrap().project;
++    assert!((p.camera.target - Vec3::new(0.5,0.5,0.)).length() < 1e-4);
++    let sampled = p.evaluated(Some(0), 0.5).unwrap();
++    let cancel = std::sync::atomic::AtomicBool::new(false);
++    let (lo, hi) = poseforge_io::evaluated_scene_bounds(&p, &sampled, false, &cancel).unwrap().unwrap();
++    assert!((lo-Vec3::Y).length() < 1e-4 && (hi-Vec3::new(1.,2.,0.)).length() < 1e-4);
++}

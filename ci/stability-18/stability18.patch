@@ -1,3 +1,36 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 8602a6d..44ea511 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,5 +1,12 @@
+ # 3D Artwork — изменения
+ 
++## 0.48.3 · Stability 18
++
++- Кнопка с папкой создаёт группу за один щелчок. Названия папок и модификаторов редактируются двойным щелчком. На строке папки есть палитра, глазик и кнопка расформирования.
++- В меню вида появился поиск. Отображение нормалей настраивается в сворачиваемом разделе. Сохранённые ракурсы находятся в свойствах камеры и могут отображаться под рамкой кадра.
++- В стеке геометрии появились «Переход формы» и «Соединение мешей». Обе операции используют второй меш сцены и учитывают его положение.
++- У приложения новая объёмная иконка с красным акцентом.
++
+ ## 0.48.3 Stability 17
+ 
+ - Дополнение Blender 1.2.0 переносит контуры контроллеров и открывает текущую позу в 3D Artwork. В этом режиме IK и драйверы рассчитывает открытый Blender.
+diff --git a/START_HERE_RU.md b/START_HERE_RU.md
+index 3b05bde..1ed369e 100644
+--- a/START_HERE_RU.md
++++ b/START_HERE_RU.md
+@@ -1,5 +1,11 @@
+ # Начало работы
+ 
++**Папки модификаторов.** Нажмите папку с плюсом. Выбранные модификаторы попадут в созданную папку, остальные можно перетащить в неё. Дважды щёлкните по названию для переименования. Цветная точка открывает круглую палитру. Глазик отключает группу целиком, а крестик расформировывает её и оставляет модификаторы в стеке.
++
++**Переход формы и соединение.** В свойствах объекта откройте «Модификаторы», добавьте нужную операцию и выберите целевой меш в карточке. Ползунок «Переход, %» меняет форму. В «Соединении мешей» радиус задаёт толщину перемычки, а число сторон задаёт её сечение.
++
++**Ракурсы камеры.** Включите «Вид из камеры», откройте в свойствах камеры «Сохранённые ракурсы» и нажмите «Сохранить ракурс». Щелчок по карточке возвращает камеру к сохранённому кадру в просмотре. Флажок «Лента ракурсов под кадром» выводит те же ракурсы прямо под рамкой.
++
+ **Контроллеры Auto-Rig Pro и Blender.** Установите `3D-Artwork-Blender.zip` через меню дополнений Blender «Установить с диска». Откройте исходную сцену персонажа. В меню «Файл → Экспорт → 3D Artwork» включите «Поза с контроллерами Blender», укажите `3DArtWork.exe` и сохраните GLB. Для экспорта одного персонажа выделите его меши и включите «Выбранные объекты».
+ 
+ В открывшемся 3D Artwork выберите цветной контур, потяните стрелку перемещения или кольцо вращения и отпустите кнопку мыши. Blender вычисляет позу в исходном кадре. Оставьте исходный файл открытым на этом кадре. Ctrl+Z отменяет весь жест. Сохраните результат как `.3dart` или экспортируйте GLB. После закрытия Blender сохранённая поза и контуры доступны для просмотра. Для запечённой анимации используйте обычный экспорт с параметром «Анимация».
 diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
 index 57e8f59..890c1bf 100644
 --- a/crates/app/src/app.rs
@@ -750,7 +783,7 @@ index 0000000..34062b0
 +    }
 +}
 diff --git a/crates/app/src/icons.rs b/crates/app/src/icons.rs
-index 5deb71b..db09208 100644
+index 5deb71b..7ccc889 100644
 --- a/crates/app/src/icons.rs
 +++ b/crates/app/src/icons.rs
 @@ -42,6 +42,7 @@ pub enum Icon {
@@ -782,6 +815,14 @@ index 5deb71b..db09208 100644
              Self::Settings => {
                  let points: Vec<_> = (0..24)
                      .map(|i| {
+@@ -1178,6 +1186,7 @@ mod tests {
+         Icon::File,
+         Icon::Folder,
+         Icon::FolderAdd,
++        Icon::ToolKit,
+         Icon::Morph, Icon::MaterialMask, Icon::RigFolder, Icon::MaterialGroup, Icon::Rename, Icon::DragDots, Icon::SnapArrow, Icon::SnapAuto, Icon::SnapMidpoint, Icon::SnapFaceCenter, Icon::SnapObjectCenter, Icon::SnapPivot,
+         Icon::Filter,
+         Icon::Import,
 diff --git a/crates/app/src/lens_controls.rs b/crates/app/src/lens_controls.rs
 index cfb8875..98a9df3 100644
 --- a/crates/app/src/lens_controls.rs
@@ -1153,7 +1194,7 @@ index 701f4d6..4b5353e 100644
          S::Bend{offset,..}=>offset,
          S::Wave{amplitude,cycles,phase_deg,..}=>match field { 1 => amplitude, 2 => cycles, 3 => phase_deg, _ => return String::new() },
 diff --git a/crates/app/src/modifier_controls_tests.rs b/crates/app/src/modifier_controls_tests.rs
-index d000e67..945e207 100644
+index d000e67..7b0c978 100644
 --- a/crates/app/src/modifier_controls_tests.rs
 +++ b/crates/app/src/modifier_controls_tests.rs
 @@ -346,7 +346,7 @@ fn modifier_panels_and_popups_are_reachable_in_both_themes_and_narrow_panels() {
@@ -1193,7 +1234,7 @@ index d000e67..945e207 100644
      let id=a.stack_folder(1,false).unwrap();
      let node=a.editor.project.node(1).unwrap();
      assert_eq!(node.modifiers.iter().map(|m|(m.id,m.folder)).collect::<Vec<_>>(),vec![(first,None),(second,Some(id))]);
-@@ -1118,3 +1118,47 @@ fn editable_text_exposes_the_full_add_menu_and_keeps_the_caption() {
+@@ -1118,3 +1118,72 @@ fn editable_text_exposes_the_full_add_menu_and_keeps_the_caption() {
          a.editor.undo();
      }
  }
@@ -1240,6 +1281,31 @@ index d000e67..945e207 100644
 +    assert!(node.modifier_folders.is_empty() && node.modifiers.len()==2);
 +    assert!(node.modifiers.iter().all(|m|m.folder.is_none()));
 +    a.action(Action::Undo);assert_eq!(a.editor.project,before);
++}
++
++#[test]
++fn stability18_curve_folder_eye_restores_the_original_rows_and_colors() {
++    use crate::ui::CurveAction as C;
++    use poseforge_core::CurveModifierKind::OffsetZ;
++    let mut a=app();a.curve_action(C::Create(0));a.primitive_panel=None;
++    let owner=a.editor.selected.unwrap();a.set_properties_tab(8);
++    let initial=a.selected_curve().unwrap().1.sampled_path().unwrap();
++    a.action(Action::NewModifierFolder(owner,true));
++    let folder=a.stack_folder(owner,true).unwrap();
++    a.curve_action(C::AddModifier(owner,OffsetZ));
++    let row=a.curves.active_curve_modifier.unwrap().1;
++    let raised=a.selected_curve().unwrap().1.sampled_path().unwrap();
++    assert_ne!(initial,raised);
++    a.action(Action::FolderEye(owner,true,folder));
++    assert_eq!(a.selected_curve().unwrap().1.sampled_path().unwrap(),initial);
++    assert!(a.selected_curve().unwrap().1.modifiers[0].enabled);
++    a.action(Action::FolderEye(owner,true,folder));
++    assert_eq!(a.selected_curve().unwrap().1.sampled_path().unwrap(),raised);
++    a.rename_stack(owner,true,row,false,"Высота").unwrap();
++    a.curve_action(C::ModifierReset(owner,row));
++    assert_eq!(a.selected_curve().unwrap().1.modifiers[0].label(),"Высота");
++    a.curve_action(C::AddModifier(owner,OffsetZ));
++    assert_eq!(a.selected_curve().unwrap().1.modifiers[1].label(),format!("{} 2",OffsetZ.label()));
 +}
 diff --git a/crates/app/src/modifier_folders.rs b/crates/app/src/modifier_folders.rs
 index c609dc0..f1a9aed 100644
@@ -1938,7 +2004,7 @@ index 803e94f..e88d67a 100644
  pub enum Item { Folder(u64), Row(u64) }
  
 diff --git a/crates/core/src/modifiers.rs b/crates/core/src/modifiers.rs
-index 349e805..6f1f5a8 100644
+index 349e805..62c0f69 100644
 --- a/crates/core/src/modifiers.rs
 +++ b/crates/core/src/modifiers.rs
 @@ -30,9 +30,11 @@ pub enum ModifierKind {
@@ -2019,19 +2085,44 @@ index 349e805..6f1f5a8 100644
              ModifierSettings::CurveArray{curve,..}=>ModifierSettings::CurveArray{
                  count:2,curve,spacing:2.,start:0.,roll:0.,follow:true
              },
-@@ -331,6 +351,7 @@ fn output_budget(mesh: &Mesh, stack: &[MeshModifier]) -> Result<(usize, usize),
-     for m in stack.iter().filter(|m| m.enabled) {
+@@ -317,20 +337,29 @@ pub(crate) fn geometry_budget(vertices: usize, triangles: usize) -> Result<(), C
+ 
+ /// Conservative O(stack length) preflight. No exponentially growing allocation.
+ pub fn check_modifier_budget(mesh: &Mesh, stack: &[MeshModifier]) -> Result<(), CoreError> {
+-    output_budget(mesh, stack).map(|_| ())
++    output_budget(mesh,stack,None,|_|None).map(|_| ())
+ }
+ pub(crate) fn deformation_levels(faces:usize)->u8 {
+     match faces {1..=8=>3, 9..=32=>2, 33..=80=>1, _=>0}
+ }
+-fn output_budget(mesh: &Mesh, stack: &[MeshModifier]) -> Result<(usize, usize), CoreError> {
++fn output_budget<'a>(mesh:&Mesh, stack:&[MeshModifier], folders:Option<&crate::modifier_tree::FolderAppearance>,
++    target_for:impl Fn(&MeshModifier)->Option<&'a Mesh>) -> Result<(usize,usize),CoreError> {
+     let (mut v, mut t, mut f) = (
+         mesh.vertices.len(),
+         mesh.indices.len() / 3,
+         mesh.face_count(),
+     );
+-    for m in stack.iter().filter(|m| m.enabled) {
++    for m in stack.iter().filter(|m|m.enabled && folders.is_none_or(|look|look.shows(m.folder))) {
          m.validate_settings()?;
          match m.settings {
++            ModifierSettings::ShapeBlend{target:Some(_),factor} if factor>0. => {
++                if let Some(target)=target_for(m) {
++                    let faces=target.indices.len()/3;
++                    geometry_budget(target.vertices.len(),faces)?;
++                    v=v.max(target.vertices.len()); t=t.max(faces); f=f.max(target.face_count());
++                }
++            }
 +            ModifierSettings::MeshBridge{target:Some(_),sides,..} => {let n=sides as usize; v+=2*n+2; t+=4*n; f+=n+2;}
              ModifierSettings::Mirror { .. }
              | ModifierSettings::Array { .. }
              | ModifierSettings::RadialArray { .. }
-@@ -395,18 +416,19 @@ pub struct ModifierKey {
+@@ -395,18 +424,19 @@ pub struct ModifierKey {
      smooth: bool,
      settings: Vec<(ModifierSettings,Option<std::sync::Arc<crate::ArraySelection>>)>,
      frames: Vec<(u64, Vec<[f32; 16]>)>,
-+    targets: Vec<(u64, u64, u64, [f32;16])>,
++    targets: Vec<(u64, ModifierKey, [f32;16])>,
  }
  impl ModifierKey {
      /// A finished mesh can bridge a source edit while its replacement is built.
@@ -2049,7 +2140,7 @@ index 349e805..6f1f5a8 100644
          source: [
              mesh.id,
              mesh.vertices.revision(),
-@@ -439,6 +461,7 @@ pub struct PreparedModifiers {
+@@ -439,13 +469,14 @@ pub struct PreparedModifiers {
      mesh: Mesh,
      stack: Vec<MeshModifier>,
      frames: BTreeMap<u64, Vec<crate::Mat4>>,
@@ -2057,7 +2148,15 @@ index 349e805..6f1f5a8 100644
  }
  impl PreparedModifiers {
      pub fn cheap_edit_preview(&self) -> bool {
-@@ -457,6 +480,7 @@ impl PreparedModifiers {
+         !self.stack.is_empty() && self.stack.iter().all(|m| matches!(m.settings,
+             ModifierSettings::Mirror{..} | ModifierSettings::Array{..} |
+             ModifierSettings::RadialArray{..} | ModifierSettings::CurveArray{..}))
+-            && output_budget(&self.mesh,&self.stack).is_ok_and(|(v,t)| v<=512 && t<=512)
++            && output_budget(&self.mesh,&self.stack,None,|_|None).is_ok_and(|(v,t)| v<=512 && t<=512)
+     }
+     pub fn cached(&self) -> Option<Result<Mesh, String>> {
+         if self.stack.is_empty() { return Some(Ok(self.mesh.clone())); }
+@@ -457,6 +488,7 @@ impl PreparedModifiers {
              &self.stack,
              self.key.clone(),
              &self.frames,
@@ -2065,7 +2164,7 @@ index 349e805..6f1f5a8 100644
              cancel,
          )
      }
-@@ -495,6 +519,7 @@ pub fn evaluate_modifier_mesh(
+@@ -495,6 +527,7 @@ pub fn evaluate_modifier_mesh(
          stack,
          modifier_key(mesh, stack),
          &BTreeMap::new(),
@@ -2073,7 +2172,7 @@ index 349e805..6f1f5a8 100644
          cancel,
      )
  }
-@@ -503,6 +528,7 @@ fn evaluate_prepared(
+@@ -503,6 +536,7 @@ fn evaluate_prepared(
      stack: &[MeshModifier],
      key: ModifierKey,
      frames: &BTreeMap<u64, Vec<crate::Mat4>>,
@@ -2081,7 +2180,16 @@ index 349e805..6f1f5a8 100644
      cancel: &AtomicBool,
  ) -> Result<Mesh, CoreError> {
      cancelled(cancel)?;
-@@ -531,6 +557,7 @@ fn evaluate_prepared(
+@@ -511,7 +545,7 @@ fn evaluate_prepared(
+         return result.map_err(|s| error(&s));
+     }
+     let result = (|| {
+-        check_modifier_budget(mesh, stack)?;
++        output_budget(mesh,stack,None,|row|targets.get(&row.id).map(|(mesh,_)|mesh))?;
+         mesh.validate_topology()?;
+         if !mesh.morph_targets.is_empty() {
+             return Err(error("Сначала преобразуйте morph-геометрию в обычный меш"));
+@@ -531,6 +565,7 @@ fn evaluate_prepared(
                          let mut part_groups=vec![0;part.vertices.len()];
                          for previous in stack[..index].iter().filter(|r|r.changes_base() && r.selection.is_none()) {
                              part=match previous.settings {
@@ -2089,7 +2197,7 @@ index 349e805..6f1f5a8 100644
                                  ModifierSettings::CurveArray{..}=>crate::advanced_modifiers::copies(&part,
                                      frames.get(&previous.id).ok_or_else(||error("Выберите кривую для массива"))?,&mut part_groups,cancel)?,
                                  s=>crate::modifier_geometry::apply(&part,s,&mut part_groups,cancel)?,
-@@ -545,6 +572,7 @@ fn evaluate_prepared(
+@@ -545,6 +580,7 @@ fn evaluate_prepared(
                  continue;
              }
              result = match m.settings {
@@ -2097,7 +2205,7 @@ index 349e805..6f1f5a8 100644
                  ModifierSettings::CurveArray { .. } => crate::advanced_modifiers::copies(
                      &result,
                      frames
-@@ -602,7 +630,7 @@ impl Project {
+@@ -602,7 +638,7 @@ impl Project {
          globals: &BTreeMap<NodeId, crate::Mat4>,
      ) -> Result<PreparedModifiers, CoreError> {
          let node = self.node(id).ok_or(CoreError::MissingNode(id))?;
@@ -2106,7 +2214,7 @@ index 349e805..6f1f5a8 100644
              node,
              &node.modifiers,
              node.mesh.and_then(|m| self.mesh(m)),
-@@ -615,7 +643,7 @@ impl Project {
+@@ -615,7 +651,7 @@ impl Project {
      pub fn prepare_sampled_modifiers(&self,id:NodeId,scene:&crate::EvaluatedScene)->Result<PreparedModifiers,CoreError> {
          let node=self.node(id).ok_or(CoreError::MissingNode(id))?;
          let source=scene.text_meshes.get(&id).or_else(||node.mesh.and_then(|m|self.mesh(m)));
@@ -2115,7 +2223,7 @@ index 349e805..6f1f5a8 100644
      }
  
      /// Input of a selected row, including preceding geometry and animated curve arrays.
-@@ -623,12 +651,12 @@ impl Project {
+@@ -623,12 +659,12 @@ impl Project {
          let node=self.node(owner).ok_or(CoreError::MissingNode(owner))?;
          let index=node.modifiers.iter().position(|m|m.id==id).ok_or_else(||error("Модификатор удалён"))?;
          let mesh=node.modifier_input.as_deref().or_else(||node.mesh.and_then(|id|self.mesh(id)));
@@ -2130,7 +2238,7 @@ index 349e805..6f1f5a8 100644
      }
  
      /// Prepare matching stacks with one scene index, preserving document order.
-@@ -664,7 +692,7 @@ impl Project {
+@@ -664,7 +700,7 @@ impl Project {
              let mesh = sources.and_then(|s|s.get(&node.id)).or_else(||node.mesh.and_then(|id| meshes.get(&id).copied()));
              (
                  node.id,
@@ -2139,7 +2247,7 @@ index 349e805..6f1f5a8 100644
              )
          })
      }
-@@ -674,18 +702,29 @@ impl Project {
+@@ -674,18 +710,29 @@ impl Project {
          globals: &BTreeMap<NodeId, crate::Mat4>, cancel: &AtomicBool,
      ) -> Result<Mesh, CoreError> {
          if !stack.iter().any(MeshModifier::changes_base) { return Ok(mesh.clone()); }
@@ -2171,15 +2279,15 @@ index 349e805..6f1f5a8 100644
          let mesh = mesh.ok_or_else(|| error("Модификатору нужен меш"))?;
          let mut frames = BTreeMap::new();
          for m in stack.iter().filter(|m| m.changes_base()) {
-@@ -716,6 +755,7 @@ impl Project {
+@@ -716,6 +763,7 @@ impl Project {
              }
          }
          let mut key = modifier_key(mesh, stack);
-+        key.targets=targets.iter().map(|(row,(mesh,matrix))|(*row,mesh.vertices.revision(),mesh.indices.revision(),matrix.to_cols_array())).collect();
++        key.targets=targets.iter().map(|(row,(mesh,matrix))|(*row,modifier_key(mesh,&[]),matrix.to_cols_array())).collect();
          key.frames = frames
              .iter()
              .map(|(id, v)| (*id, v.iter().map(|m| m.to_cols_array()).collect()))
-@@ -723,8 +763,8 @@ impl Project {
+@@ -723,10 +771,16 @@ impl Project {
          Ok(PreparedModifiers {
              key,
              mesh: mesh.clone(),
@@ -2187,10 +2295,27 @@ index 349e805..6f1f5a8 100644
 -            frames,
 +            stack: active,
 +            frames, targets,
++        })
++    }
++    fn stack_output_budget(&self,node:&crate::Node,mesh:&Mesh,rows:&[MeshModifier])->Result<(usize,usize),CoreError>{
++        output_budget(mesh,rows,Some(&node.folder_appearance),|row|{
++            row.settings.mesh_target().and_then(|id|self.node(id)).and_then(|n|n.mesh).and_then(|id|self.mesh(id))
          })
      }
++
      pub fn supports_modifier_kind(&self, id:NodeId, kind:ModifierKind) -> bool {
-@@ -779,6 +819,9 @@ impl Project {
+         match kind {
+             ModifierKind::Flowers | ModifierKind::Chains | ModifierKind::Symbiote | ModifierKind::Web => self.node(id).is_some_and(|n|n.accepts_specials() && (n.mesh.is_some() || n.modifier_folder.is_some())),
+@@ -759,7 +813,7 @@ impl Project {
+             check_stack_length(&node.modifiers)?;
+             if node.mesh.is_some() && node.modifiers.iter().any(MeshModifier::changes_base) {
+                 let (v, t) =
+-                    output_budget(self.mesh(node.mesh.unwrap()).unwrap(), &node.modifiers)?;
++                    self.stack_output_budget(node,self.mesh(node.mesh.unwrap()).unwrap(),&node.modifiers)?;
+                 scene_vertices = scene_vertices.saturating_add(v);
+                 scene_triangles = scene_triangles.saturating_add(t);
+                 if scene_vertices > MAX_MODIFIER_SCENE_VERTICES
+@@ -779,6 +833,9 @@ impl Project {
                      return Err(error("Недопустимое имя или повторный ID модификатора"));
                  }
                  m.validate_settings()?;
@@ -2200,7 +2325,7 @@ index 349e805..6f1f5a8 100644
                  if let Some(region)=&m.selection {region.validate(m.settings)?;}
                  if let Some(e)=m.surface_effect() {
                      if let crate::ScatterSource::Object(Some(source))=e.scatter {
-@@ -882,7 +925,7 @@ impl Editor {
+@@ -882,7 +939,7 @@ impl Editor {
          let node=self.modifier_owner(id)?;
          let original=node.mesh.ok_or_else(||error("Добавьте профиль к кривой перед применением"))?;
          let mut candidate=self.project.clone();
@@ -2209,7 +2334,7 @@ index 349e805..6f1f5a8 100644
              let mut posed = self.project.clone();
              posed.apply_text_meshes(&scene.text_meshes);
              for row in &mut posed.node_mut(id).unwrap().modifiers {
-@@ -895,7 +938,7 @@ impl Editor {
+@@ -895,7 +952,7 @@ impl Editor {
                  &posed, &scene.global, self.time, id, cancel)?;
              parts.apply(&mut candidate, &mut scene.global.clone())?;
          }
@@ -2218,7 +2343,16 @@ index 349e805..6f1f5a8 100644
              mesh.id = if candidate.nodes.iter().any(|n| n.id != id && n.mesh == Some(original)) {
                  candidate.next_id()
              } else { original };
-@@ -970,6 +1013,7 @@ impl Editor {
+@@ -953,7 +1010,7 @@ impl Editor {
+         if node.modifier_folder.is_some() || stack.iter().all(|m| m.surface_effect().is_some()) {
+             return stack.iter().try_for_each(|m| m.validate_settings());
+         }
+-        if let Some(mesh)=node.mesh.and_then(|id|self.project.mesh(id)) {check_modifier_budget(mesh,stack)}
++        if let Some(mesh)=node.mesh.and_then(|id|self.project.mesh(id)) {self.project.stack_output_budget(node,mesh,stack).map(|_|())}
+         else {Err(error("Меш отсутствует"))}
+     }
+     pub fn add_modifier(&mut self, node: NodeId, kind: ModifierKind) -> Result<u64, CoreError> {
+@@ -970,6 +1027,7 @@ impl Editor {
          let mut stack = owner.modifiers.clone();
          let id = next_id(&stack)?;
          let mut modifier = MeshModifier::new(id, kind);
@@ -2226,7 +2360,7 @@ index 349e805..6f1f5a8 100644
          if let ModifierSettings::Bend { ref mut axis, .. } | ModifierSettings::Wave { ref mut axis, .. } = modifier.settings {
              let input = self.project.node(node).and_then(|n|n.mesh).and_then(|id|self.project.mesh(id));
              if let Some(mesh) = input { *axis = crate::modifier_handles::initial_axis(mesh,*axis); }
-@@ -1072,7 +1116,10 @@ impl Editor {
+@@ -1072,7 +1130,10 @@ impl Editor {
          let mut materials=Vec::new();
          if !same_move {
              let first=next_id(original)?;
@@ -2237,7 +2371,7 @@ index 349e805..6f1f5a8 100644
                  if source != target { m.folder = None; }
                  m.id=first.checked_add(i as u64).ok_or_else(||error("Исчерпаны ID модификаторов"))?;
                  if let ModifierSettings::Surface(ref mut e)=m.settings {
-@@ -1105,7 +1152,7 @@ impl Editor {
+@@ -1105,7 +1166,7 @@ impl Editor {
      pub fn apply_modifier_rows_cancellable(&mut self,owner:NodeId,ids:&BTreeSet<u64>,cancel:&AtomicBool)->Result<(),CoreError> {
          cancelled(cancel)?;
          let node=self.modifier_owner(owner)?;
@@ -2246,7 +2380,7 @@ index 349e805..6f1f5a8 100644
          if selected.is_empty() || selected.len()!=ids.len() {return Err(error("Выбор модификаторов изменился"));}
          if let Some(folder)=node.modifier_folder {return self.bake_folder_modifiers(folder,owner,&selected,cancel);}
          let scene=self.evaluated_base()?;
-@@ -1154,7 +1201,7 @@ impl crate::Node {
+@@ -1154,7 +1215,7 @@ impl crate::Node {
          self.modifiers.retain(|m|!ids.contains(&m.id));
          if self.modifiers.is_empty() {
              self.modifier_folders.clear();
@@ -2257,10 +2391,10 @@ index 349e805..6f1f5a8 100644
  }
 diff --git a/crates/core/src/paired_modifiers.rs b/crates/core/src/paired_modifiers.rs
 new file mode 100644
-index 0000000..a53d560
+index 0000000..6e8171c
 --- /dev/null
 +++ b/crates/core/src/paired_modifiers.rs
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,196 @@
 +//! Two-object geometry is evaluated on the worker in the owner's coordinate system.
 +use crate::{CoreError, Mat4, Mesh, ModifierSettings, Vec3, Vertex};
 +use crate::modifiers::{cancelled, geometry_budget};
@@ -2392,7 +2526,9 @@ index 0000000..a53d560
 +}
 +
 +pub(super) fn apply(source:&Mesh,settings:ModifierSettings,target:Option<&(Mesh,Mat4)>,groups:&mut Vec<u64>,cancel:&AtomicBool)->Result<Mesh,CoreError>{
-+    let Some((target,frame))=target else {return Ok(source.clone());};
++    let Some((target,frame))=target else {
++        return if settings.mesh_target().is_some(){Err(CoreError::Invalid("Целевой меш отсутствует".into()))}else{Ok(source.clone())};
++    };
 +    if source.vertices.is_empty() || target.vertices.is_empty(){return Ok(source.clone());}
 +    match settings {
 +        ModifierSettings::ShapeBlend{factor,..}=>{
@@ -2501,6 +2637,19 @@ index 8b4d595..7bfa35d 100644
      let ab=b-a;let ac=c-a;let ap=p-a;
      let (d1,d2)=(ab.dot(ap),ac.dot(ap));
      if d1<=0.&&d2<=0. {return Vec3::X;}
+diff --git a/crates/core/src/text_path.rs b/crates/core/src/text_path.rs
+index 3f3e26e..d0167cd 100644
+--- a/crates/core/src/text_path.rs
++++ b/crates/core/src/text_path.rs
+@@ -47,7 +47,7 @@ impl Project {
+     pub fn apply_modifier_meshes(&mut self, meshes: &BTreeMap<NodeId, Mesh>) {
+         for &id in meshes.keys() {
+             let Some(node) = self.node(id) else { continue };
+-            if node.modifiers.iter().any(|m| m.enabled && m.surface_effect().is_some()) {
++            if node.modifiers.iter().any(|m| m.enabled && node.folder_appearance.shows(m.folder) && m.surface_effect().is_some()) {
+                 let original = node.mesh.and_then(|id| self.mesh(id)).cloned();
+                 self.node_mut(id).unwrap().modifier_input = original.map(Box::new);
+             }
 diff --git a/crates/core/tests/modifiers.rs b/crates/core/tests/modifiers.rs
 index 779b00a..059e278 100644
 --- a/crates/core/tests/modifiers.rs

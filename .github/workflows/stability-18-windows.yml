@@ -117,8 +117,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ${{ runner.temp }}/artwork-target
-          key: artwork-18-ui-geometry-v1
+          key: artwork-18-ui-geometry-v2
           restore-keys: |
+            artwork-18-ui-geometry-v1
             artwork-17-native-controls-v4
             artwork-17-blender-launch-v3
             artwork-17-blender-controls-v2
@@ -171,6 +172,8 @@ jobs:
             throw 'Self-check did not write the round-tripped project.'
           }
           Remove-Item -LiteralPath (Join-Path $checks 'self-check') -Recurse -Force
+          python ci/stability-7/window.py $env:ARTWORK_ROOT (Join-Path $checks 'window')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $digest = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
           "$digest  3DArtWork.exe" | Set-Content -LiteralPath (Join-Path $env:ARTWORK_ROOT 'SHA256SUMS.txt') -Encoding ascii
           "GitHub Actions build $env:GITHUB_RUN_ID, revision $env:GITHUB_SHA" | Set-Content -LiteralPath (Join-Path $checks 'build.txt')
@@ -192,7 +195,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ${{ runner.temp }}/artwork-target
-          key: artwork-18-ui-geometry-v1
+          key: artwork-18-ui-geometry-v2
 
 
   tests:
@@ -218,8 +221,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ${{ runner.temp }}/artwork-target
-          key: artwork-18-ui-geometry-v1
+          key: artwork-18-ui-geometry-v2
           restore-keys: |
+            artwork-18-ui-geometry-v1
             artwork-17-native-controls-v4
             artwork-17-blender-launch-v3
             artwork-17-blender-controls-v2
@@ -238,5 +242,5 @@ jobs:
         shell: pwsh
         run: |
           Set-Location $env:ARTWORK_ROOT
-          cargo test --release --locked --target x86_64-pc-windows-msvc -p artforge --bin 3d-artwork -- modifier_controls_tests workspace17_tests mesh_tools_controls chrome::tests locale::messages localization::messages --test-threads=2
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p artforge --bin 3d-artwork -- modifier_controls_tests workspace17_tests mesh_tools_controls chrome::tests localization::messages camera_object_tests viewport33_tests curve_binding_tests curve_translation_tests icons::tests --test-threads=2
           exit $LASTEXITCODE

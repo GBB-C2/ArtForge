@@ -531,7 +531,7 @@ index 0000000..20b6e4e
 +            bpy.app.timers.unregister(session.timer)
 +        session.close()
 diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
-index a9d3cbc..2062685 100644
+index a9d3cbc..57e8f59 100644
 --- a/crates/app/src/app.rs
 +++ b/crates/app/src/app.rs
 @@ -4,6 +4,8 @@ mod viewport33_tests;
@@ -552,20 +552,15 @@ index a9d3cbc..2062685 100644
      procedural: modifier_controls::State,
      nodes: node_editor::NodeEditor,
      uv: uv_editor::UvState,
-@@ -813,7 +817,11 @@ impl App {
-     }
- 
-     fn new(initial: Option<PathBuf>) -> Self {
--        Self::with_project(initial, Project::demo())
-+        let link=blender_pose::launcher();
-+        let project=if link.is_some() && initial.is_some() { Project::default() } else { Project::demo() };
-+        let mut app=Self::with_project(initial,project);
-+        app.blender_link=link;
-+        app
-     }
- 
-     fn with_project(initial: Option<PathBuf>, project: Project) -> Self {
-@@ -822,6 +830,8 @@ impl App {
+@@ -803,6 +807,7 @@ fn intersect_rect(a: [f32; 4], b: [f32; 4]) -> Option<[f32; 4]> {
+ impl App {
+     fn for_launch(initial: Option<PathBuf>) -> Self {
+         let mut app = Self::with_project(initial, Project::default());
++        app.blender_link = crate::rig_link::Connection::from_launcher();
+         app.preferences.language.use_for_diagnostics();
+         if app.initial.is_none() {
+             app.action(Action::New);
+@@ -822,6 +827,8 @@ impl App {
          editor.selected = editor.project.nodes.iter().find(|n| n.is_joint).map(|n| n.id);
          let saved_snapshot = editor.project.clone();
          Self {
@@ -574,7 +569,7 @@ index a9d3cbc..2062685 100644
              close_recovery: Default::default(),
              output_revision: 0,
              material_previews: material_preview::MaterialPreviews::default(),
-@@ -1421,6 +1431,16 @@ impl App {
+@@ -1421,6 +1428,16 @@ impl App {
          )
      }
      fn begin_gizmo_drag(&mut self, handle: crate::gizmo::Handle) {
@@ -591,7 +586,7 @@ index a9d3cbc..2062685 100644
          if self.begin_group_drag(handle) {
              return;
          }
-@@ -1455,7 +1475,7 @@ impl App {
+@@ -1455,7 +1472,7 @@ impl App {
          self.editor.playing = false;
          let mut chain = None;
          let mut pole = world + Vec3::Z;
@@ -600,7 +595,7 @@ index a9d3cbc..2062685 100644
              && self.tool == Tool::Move
              && self.editor.project.node(id).is_some_and(|n| n.is_joint)
          {
-@@ -2520,7 +2540,13 @@ impl App {
+@@ -2520,7 +2537,13 @@ impl App {
                                  report.lines().next().unwrap_or("Импорт завершён.")
                              );
                              if !self.has_modal() {
@@ -615,7 +610,7 @@ index a9d3cbc..2062685 100644
                              }
                          }
                          Err(e) => {
-@@ -4289,6 +4315,10 @@ impl App {
+@@ -4289,6 +4312,10 @@ impl App {
          };
          if let Some(id) = self.pick_viewport_node(&eval) {
              self.select_in_viewport(id);
@@ -626,7 +621,7 @@ index a9d3cbc..2062685 100644
          } else if !self.modifiers.shift_key() && !self.modifiers.control_key() {
              self.clear_scene_selection();
          }
-@@ -4318,6 +4348,7 @@ impl App {
+@@ -4318,6 +4345,7 @@ impl App {
                  "потяните рукоятку гизмо для изменения"
              }
          );
@@ -634,7 +629,7 @@ index a9d3cbc..2062685 100644
      }
      fn mouse_move(&mut self, p: [f32; 2]) {
          let start = Instant::now();
-@@ -4589,6 +4620,8 @@ impl App {
+@@ -4589,6 +4617,8 @@ impl App {
              }
              Some(Drag::ModifierMask) => self.finish_mask_stroke(),
              Some(Drag::ClothPins) => self.finish_cloth_stroke(),
@@ -643,7 +638,7 @@ index a9d3cbc..2062685 100644
              Some(Drag::Curve(drag)) => self.finish_curve_drag(drag),
              Some(Drag::ComponentSelection(drag)) => self.finish_component_selection(drag),
              Some(Drag::LiveParameter(_) | Drag::ModelingGrip(_) | Drag::KnifePoint(_) | Drag::LoopBatch(_) | Drag::SectionGrip(_)) => {}
-@@ -5837,6 +5870,7 @@ impl App {
+@@ -5837,6 +5867,7 @@ impl App {
          }
      }
      fn tick(&mut self) {
@@ -651,7 +646,7 @@ index a9d3cbc..2062685 100644
          let now = Instant::now();
          let dt = now.duration_since(self.last_tick).as_secs_f64().min(0.1);
          self.last_tick = now;
-@@ -6374,7 +6408,7 @@ impl ApplicationHandler for App {
+@@ -6374,7 +6405,7 @@ impl ApplicationHandler for App {
                  return;
              }
          }
@@ -662,12 +657,12 @@ index a9d3cbc..2062685 100644
              || self.video_preview.is_pending()
 diff --git a/crates/app/src/blender_pose.rs b/crates/app/src/blender_pose.rs
 new file mode 100644
-index 0000000..2317f4c
+index 0000000..c3362e2
 --- /dev/null
 +++ b/crates/app/src/blender_pose.rs
-@@ -0,0 +1,257 @@
+@@ -0,0 +1,254 @@
 +use super::*;
-+use crate::rig_link::{self, Answer, Connection};
++use crate::rig_link::{self, Answer};
 +
 +pub(super) struct Pending {
 +    id: u64,
@@ -818,6 +813,7 @@ index 0000000..2317f4c
 +    use super::*;
 +    use poseforge_core::{BlenderRigSource, ControlOutline, Node};
 +    use serde_json::json;
++    use crate::rig_link::Connection;
 +    use std::{fs, thread};
 +
 +    #[test]
@@ -918,10 +914,6 @@ index 0000000..2317f4c
 +        assert!(app.editor.undo());
 +        assert_eq!(app.editor.project, original);
 +    }
-+}
-+
-+pub(super) fn launcher() -> Option<Connection> {
-+    Connection::from_launcher()
 +}
 diff --git a/crates/app/src/bones.rs b/crates/app/src/bones.rs
 index 797ec10..a58ef57 100644

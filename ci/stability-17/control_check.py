@@ -171,9 +171,26 @@ if exe.exists() and os.environ.get("NATIVE_CONTROLS_QA"):
     assert again["report"]["rig_controls"]==result["native_widgets"]
     if os.environ.get("ARTWORK_QA_WINDOW"):
         args=[os.environ["ARTWORK_QA_PYTHON"],os.environ["ARTWORK_QA_WINDOW"],str(package),str(out/"window")]
-        subprocess.run(args,cwd=work,env=session.environment(),check=True,timeout=140)
+        solve_original=session.solve
+        def log_solve(req):
+            answer=solve_original(req)
+            with (out/"gui-requests.jsonl").open("a") as log:
+                print(json.dumps({"name":session.rig.bones[req["slot"]][1],"changed_bones":len(answer["bones"])}),file=log,flush=True)
+            return answer
+        session.solve=log_solve
+        proc=subprocess.Popen(args,cwd=work,env=session.environment())
+        limit=time.monotonic()+150
+        while proc.poll() is None:
+            session.poll()
+            if time.monotonic()>limit:
+                proc.kill()
+                raise RuntimeError("Window drag timed out")
+            time.sleep(.025)
+        assert proc.returncode==0
+        session.solve=solve_original
         w=json.loads((out/"window"/"window.json").read_text(encoding="utf8"))
-        result["window"]={"ready_s":w["renderer_ready_s"],"responded":sum(x["ok"] for x in w["messages"]),
+        drag=json.loads((out/"window"/"drag.json").read_text(encoding="utf-8"))
+        result["window"]={"controller":drag["controller"],"driven_bones":drag["events"][-1]["changed_bones"],"ready_s":w["renderer_ready_s"],"responded":sum(x["ok"] for x in w["messages"]),
                           "total":len(w["messages"]),"max_ms":max(x["ms"] for x in w["messages"])}
     save()
 session.close()

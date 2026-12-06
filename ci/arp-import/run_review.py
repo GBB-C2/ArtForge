@@ -68,7 +68,7 @@ def glb(path):
             sets=sorted(int(k.split("_")[1]) for k in at if k.startswith("WEIGHTS_"))
             if not sets:continue
             w=np.concatenate([acc(at[f"WEIGHTS_{s}"]).astype('float64') for s in sets],axis=1)
-            j=np.concatenate([acc(at[f"JOINTS_{s}"]) for s in sets],axis=1)
+            j=np.concatenate([acc(at[f"JOINTS_{s}"]).astype(np.int32) for s in sets],axis=1)
             # Blender and the editor write unique influences; count strictly positive joint weights.
             if w.shape[1]>4:
                 j=np.where(w>0,j,-1);order=np.argsort(j,axis=1)
@@ -122,30 +122,35 @@ def gui(tag,path):
     return run("gui-"+tag,[sys.executable,harness,pkg,out/("window-"+tag)],140)
 
 outcomes={}
-outcomes["blender"]=launch_blender("blender-source",["build"])
 outcomes["blend_open"]=run("direct-blend",[exe,"--import-report",src],json_output=True)
-if not (out/"probe-motion.json").is_file():
-    put("outcomes",outcomes);raise SystemExit("Blender sample preparation failed")
-frames=asjson(out/"source-blender.json")
+outcomes["blender"]=launch_blender("blender-source",["build"])
+put("outcomes",outcomes)
+frames=asjson(out/"source-blender.json") if (out/"source-blender.json").is_file() else {"fps":24}
 probe_seconds=4/frames["fps"]
-for tag,ext in [('author-default','glb'),('bridge','glb'),('deform','glb'),('deform4','glb'),('motion','fbx')]:
+for tag,ext in [('author-fbx','fbx'),('author-default','glb'),('bridge','glb'),('deform','glb'),('deform4','glb'),('motion','fbx')]:
     path=root/(tag+'.'+ext);result={};outcomes[tag]=result
     if not path.is_file():result['missing_export']=True;continue
     if ext=='glb':put('glb-'+tag,glb(path))
     result['import']=run('import-'+tag,[exe,'--import-report',path],240,json_output=True)
-    if result['import']['exit']!=0:continue
+    put('outcomes',outcomes)
+    if result['import']['exit']!=0:
+        if tag=='author-fbx' and (out/'source-blender.json').is_file():
+            result['blender_reference_read']=launch_blender('read-input-'+tag,['read',str(path),tag])
+            put('outcomes',outcomes)
+        continue
     result['validate']=run('validate-'+tag,[exe,'--validate',path],240)
     result['detect']=run('detect-'+tag,[exe,'--detect-skeleton',path],240,True)
     result['export']=run('output-'+tag,[exe,'--export-glb',path,root/(tag+'-editor.glb')],300)
     revised=root/(tag+'-editor.glb')
     if revised.is_file():put('glb-'+tag+'-editor',glb(revised))
-    if tag in ('bridge','deform','deform4','motion'):
+    if tag in ('author-fbx','bridge','deform','deform4','motion') and (out/'source-blender.json').is_file():
         result['blender_reference_read']=launch_blender('read-input-'+tag,['read',str(path),tag])
         if revised.is_file():result['blender_editor_read']=launch_blender('read-output-'+tag,['read',str(revised),tag+'-editor'])
         if (root/(tag+'.npz')).is_file() and (root/(tag+'-editor.npz')).is_file():
-            put('delta-'+tag,{'Blender_read_of_interchange_vs_3DArtWork_roundtrip':compare(tag,tag+'-editor'),
-                              'authoring_scene_vs_interchange':compare('reference',tag)})
-    if tag in ('bridge','deform4','motion'):
+            diff={'Blender_read_of_interchange_vs_3DArtWork_roundtrip':compare(tag,tag+'-editor')}
+            if tag!='author-fbx' and (root/'reference.npz').is_file():diff['authoring_scene_vs_interchange']=compare('reference',tag)
+            put('delta-'+tag,diff)
+    if tag in ('author-fbx','bridge','deform4','motion'):
         result['window']=gui(tag,path)
         for key,sec in [('start',0.),('pose',probe_seconds)]:
             img=out/(tag+'-'+key+'.png')

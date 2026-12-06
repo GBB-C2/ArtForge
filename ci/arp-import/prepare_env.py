@@ -68,16 +68,19 @@ def model():
                     if not dest.is_relative_to(data.resolve()):
                         raise ValueError("Invalid archive member")
                     files.append([name,item.file_size])
-                    if dest.suffix.lower() not in {".blend",".png",".jpg",".jpeg",".tga",".tif",".exr",".hdr",".bmp",".txt"}:
+                    if dest.suffix.lower() not in {".blend",".fbx",".png",".jpg",".jpeg",".tga",".tif",".exr",".hdr",".bmp",".txt"}:
                         continue
                     dest.parent.mkdir(parents=True,exist_ok=True)
                     with z.open(item) as src, dest.open("wb") as out:
                         shutil.copyfileobj(src,out)
-            blends = sorted(data.rglob("*.blend"), key=lambda p: ("mike" in p.stem.lower(),p.stat().st_size),reverse=True)
-            if not blends:
-                raise RuntimeError("Mike archive has no .blend")
-            src = blends[0]
-            info = {"model":"Mike","creator":"artell","url":url,"archive_sha256":sha(archive),"members":files}
+            src = data/"Mike_Blender 4.2"/"mike.blend"
+            supplied = src.with_name("mike_fbx.fbx")
+            if not src.is_file() or not supplied.is_file():
+                raise RuntimeError("The Blender 4.2 authoring scene or publisher's accompanying FBX is missing")
+            shutil.copyfile(supplied,root/"author-fbx.fbx")
+            info = {"model":"Mike","creator":"artell","url":url,"archive_sha256":sha(archive),"members":files,
+                    "blend_member":src.relative_to(data).as_posix(),"fbx_member":supplied.relative_to(data).as_posix(),
+                    "fbx_sha256":sha(supplied),"fbx_bytes":supplied.stat().st_size}
             break
         except Exception as ex:
             print("Official Mike sample:",repr(ex),flush=True)

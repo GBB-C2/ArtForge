@@ -117,8 +117,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ${{ runner.temp }}/artwork-target
-          key: artwork-18-ui-geometry-v2
+          key: artwork-18-ui-geometry-v3
           restore-keys: |
+            artwork-18-ui-geometry-v2
             artwork-18-ui-geometry-v1
             artwork-17-native-controls-v4
             artwork-17-blender-launch-v3
@@ -195,7 +196,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ${{ runner.temp }}/artwork-target
-          key: artwork-18-ui-geometry-v2
+          key: artwork-18-ui-geometry-v3
 
 
   tests:
@@ -221,8 +222,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ${{ runner.temp }}/artwork-target
-          key: artwork-18-ui-geometry-v2
+          key: artwork-18-ui-geometry-v3
           restore-keys: |
+            artwork-18-ui-geometry-v2
             artwork-18-ui-geometry-v1
             artwork-17-native-controls-v4
             artwork-17-blender-launch-v3

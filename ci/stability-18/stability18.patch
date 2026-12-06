@@ -536,7 +536,7 @@ index 11da9f8..a981cd8 100644
              return self.write_stack_folder(owner,curve,None,Some(value.trim()));
          }
 diff --git a/crates/app/src/curve_tools.rs b/crates/app/src/curve_tools.rs
-index 1a29b10..75b122c 100644
+index 1a29b10..a054ea8 100644
 --- a/crates/app/src/curve_tools.rs
 +++ b/crates/app/src/curve_tools.rs
 @@ -32,7 +32,7 @@ impl App {
@@ -584,7 +584,7 @@ index 1a29b10..75b122c 100644
              let side=(w*0.075).clamp(15.,20.);
              let left=x+w-5.*side;
 -            u.fitted_label([x+51.,y+6.,(left-x-53.).max(1.),17.],title,12.,if m.enabled {p.text} else {p.muted});
-+            self.stack_title(u,[x+49.,y+2.,(left-x-50.).max(1.),24.],id,true,m.id,false,&title,if m.enabled {p.text} else {p.muted});
++            self.stack_title(u,[x+49.,y+2.,(left-x-50.).max(1.),24.],id,true,m.id,false,&title,if m.enabled && c.folder_appearance.shows(m.folder) {p.text} else {p.muted});
              if enabled {
                  u.eye_button([left,y+2.,side,23.],Action::Curve(C::ModifierToggle(id,m.id)),m.enabled);
                  for (j,a,icon) in [(1,C::ModifierApply(id,m.id),Icon::Check),(2,C::ModifierCopy(id,m.id),Icon::Copy),(3,C::ModifierReset(id,m.id),Icon::Reset)] {
@@ -1052,7 +1052,7 @@ index 68108d1..4bed111 100644
          a.set_properties_tab(0);
          a.preferences.right_panel = false;
 diff --git a/crates/app/src/modeling_palette.rs b/crates/app/src/modeling_palette.rs
-index 44ac924..8d6e55b 100644
+index 44ac924..47c99e7 100644
 --- a/crates/app/src/modeling_palette.rs
 +++ b/crates/app/src/modeling_palette.rs
 @@ -296,6 +296,7 @@ impl App {
@@ -1063,8 +1063,20 @@ index 44ac924..8d6e55b 100644
          if self.surface.tab != 0 || self.active_light_index().is_some() { return None; }
          if let Some(id) = self.editor.selected {
              let node = self.editor.project.node(id)?;
+@@ -319,10 +320,7 @@ impl App {
+ 
+     pub(super) fn draw_modeling_palette(&self, u: &mut Ui, x: f32, w: f32) {
+         let p = u.palette();
+-        if self.authoring.editing.is_none() {
+-            self.draw_object_construction_tools(u, x, 210., w);
+-            return;
+-        }
++        if self.authoring.editing.is_none() { return; }
+         let count = match self.authoring.selection_mode {
+             S::Vertex => self.authoring.vertices.len(), S::Edge => self.authoring.edges.len(), S::Face => self.authoring.faces.len(),
+         };
 diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_controls.rs
-index 701f4d6..4b5353e 100644
+index 701f4d6..3a3344b 100644
 --- a/crates/app/src/modifier_controls.rs
 +++ b/crates/app/src/modifier_controls.rs
 @@ -20,6 +20,8 @@ fn surface_parameter(effect: poseforge_core::SpecialEffect, field: u8) -> Option
@@ -1153,6 +1165,15 @@ index 701f4d6..4b5353e 100644
          y += 40.;
          if !self.editor.project.modifier_supported(node.id) && node.modifiers.is_empty() && node.modifier_folders.is_empty() {
              u.fitted_label(
+@@ -1073,7 +1086,7 @@ impl App {
+             row += h+CARD_GAP;
+             if y > top+page+16. { break; }
+             if y+h < top { continue; }
+-            let color = if modifier.enabled { p.text } else { p.muted };
++            let color = if modifier.enabled && node.folder_appearance.shows(modifier.folder) { p.text } else { p.muted };
+             let active = self.modifier_marked(node.id,id);
+             let toggle = Action::Modifier(M::Expand(node.id,id));
+             u.hits.push(ui::Hit { rect: [left,y-CARD_GAP*0.5,width,h+CARD_GAP], action:Action::ModifierDrop(node.id,id) });
 @@ -1085,7 +1098,7 @@ impl App {
              let icons_left=left+width-5.*side-3.;
              let grip_left=left;
@@ -1194,7 +1215,7 @@ index 701f4d6..4b5353e 100644
          S::Bend{offset,..}=>offset,
          S::Wave{amplitude,cycles,phase_deg,..}=>match field { 1 => amplitude, 2 => cycles, 3 => phase_deg, _ => return String::new() },
 diff --git a/crates/app/src/modifier_controls_tests.rs b/crates/app/src/modifier_controls_tests.rs
-index d000e67..7b0c978 100644
+index d000e67..05ed01b 100644
 --- a/crates/app/src/modifier_controls_tests.rs
 +++ b/crates/app/src/modifier_controls_tests.rs
 @@ -346,7 +346,7 @@ fn modifier_panels_and_popups_are_reachable_in_both_themes_and_narrow_panels() {
@@ -1234,7 +1255,7 @@ index d000e67..7b0c978 100644
      let id=a.stack_folder(1,false).unwrap();
      let node=a.editor.project.node(1).unwrap();
      assert_eq!(node.modifiers.iter().map(|m|(m.id,m.folder)).collect::<Vec<_>>(),vec![(first,None),(second,Some(id))]);
-@@ -1118,3 +1118,72 @@ fn editable_text_exposes_the_full_add_menu_and_keeps_the_caption() {
+@@ -1118,3 +1118,74 @@ fn editable_text_exposes_the_full_add_menu_and_keeps_the_caption() {
          a.editor.undo();
      }
  }
@@ -1292,6 +1313,8 @@ index d000e67..7b0c978 100644
 +    let initial=a.selected_curve().unwrap().1.sampled_path().unwrap();
 +    a.action(Action::NewModifierFolder(owner,true));
 +    let folder=a.stack_folder(owner,true).unwrap();
++    a.action(Action::FolderPalette(owner,true,folder));a.action(Action::FolderColor(1));
++    assert_eq!(a.selected_curve().unwrap().1.folder_appearance.colors.get(&folder),Some(&[240,132,59]));
 +    a.curve_action(C::AddModifier(owner,OffsetZ));
 +    let row=a.curves.active_curve_modifier.unwrap().1;
 +    let raised=a.selected_curve().unwrap().1.sampled_path().unwrap();
@@ -1308,7 +1331,7 @@ index d000e67..7b0c978 100644
 +    assert_eq!(a.selected_curve().unwrap().1.modifiers[1].label(),format!("{} 2",OffsetZ.label()));
 +}
 diff --git a/crates/app/src/modifier_folders.rs b/crates/app/src/modifier_folders.rs
-index c609dc0..f1a9aed 100644
+index c609dc0..446c6e0 100644
 --- a/crates/app/src/modifier_folders.rs
 +++ b/crates/app/src/modifier_folders.rs
 @@ -24,10 +24,7 @@ impl App {
@@ -1323,7 +1346,7 @@ index c609dc0..f1a9aed 100644
              return;
          }
          let folder = if index == 0 { None } else {
-@@ -43,15 +40,9 @@ impl App {
+@@ -43,25 +40,20 @@ impl App {
      }
  
      pub(super) fn draw_stack_toolbar(&self, u: &mut Ui, x: f32, top: f32, w: f32, owner: u64, curve: bool) {
@@ -1337,9 +1360,11 @@ index c609dc0..f1a9aed 100644
          let folder = self.stack_folder(owner,curve);
 -        let browse = DropdownKind::ModifierFolders(owner,curve);
          let moving = DropdownKind::MoveToModifierFolder(owner,curve);
-         let side = ((w-23.)/5.).clamp(16.,28.);
+-        let side = ((w-23.)/5.).clamp(16.,28.);
++        let side = ((w-23.)/6.).clamp(16.,28.);
          let apply = Action::ApplyModifierStack(owner,curve);
-@@ -60,8 +51,8 @@ impl App {
+         let registry = folders(&self.editor.project,owner,curve);
+         for (i,(action,icon,on,enabled)) in [
              (apply,Icon::Check,false,editable && self.stack_tree(owner,curve).is_some_and(|tree| !tree.roots.is_empty())),
              (Action::Undo,Icon::Undo,false,editable && self.editor.can_undo()),
              (Action::Redo,Icon::Redo,false,editable && self.editor.can_redo()),
@@ -1347,10 +1372,20 @@ index c609dc0..f1a9aed 100644
 -            (Action::DropdownOpen(moving),Icon::FolderAdd,false,editable && active.is_some() && registry.is_some_and(|r| !r.is_empty())),
 +            (Action::NewModifierFolder(owner,curve),Icon::FolderAdd,false,editable),
 +            (Action::DropdownOpen(moving),Icon::Folder,false,editable && active.is_some() && registry.is_some_and(|r| !r.is_empty())),
++            (Action::DropdownOpen(DropdownKind::ModifierFolders(owner,curve)),Icon::ChevronDown,folder.is_some(),editable && registry.is_some_and(|r|!r.is_empty())),
          ].into_iter().enumerate() {
              let gap = if i==0 {0.} else {6.};
              let bounds = [x+4.+i as f32*(side+1.)+gap,top+3.,side,25.];
-@@ -145,7 +136,7 @@ impl App {
+@@ -69,7 +61,7 @@ impl App {
+         }
+         u.rect([x+side+7.,top+7.,1.,18.],u.palette().border);
+         u.rect([x+5.,top+30.,w-10.,1.],u.palette().border);
+-        let left = x+14.+5.*(side+1.);
++        let left = x+14.+6.*(side+1.);
+         let rect = [left,top+8.,(x+w-left-5.).max(0.),15.];
+         if let Some(name) = folder.and_then(|id| registry?.get(&id)) { u.raw_fitted_label(rect,name,11.,u.palette().text); }
+         else { u.fitted_label(rect,"Все модификаторы",11.,u.palette().muted); }
+@@ -145,7 +137,7 @@ impl App {
          if curve {
              let result=self.editor.project.node(owner).unwrap().curve.as_ref().unwrap().evaluated_curve();
              if let Some(mut c)=self.result(result) {
@@ -1359,7 +1394,7 @@ index c609dc0..f1a9aed 100644
                  if self.save_curve_stack(owner,c) {
                      self.curves.expanded_modifiers.retain(|(n,_)|*n!=owner);
                      self.curves.active_curve_modifier=None; self.curves.modifier_query=None;
-@@ -156,7 +147,7 @@ impl App {
+@@ -156,7 +148,7 @@ impl App {
              let ids=tree.flat().into_iter().map(|(id,_)|id).collect::<BTreeSet<_>>();
              if ids.is_empty() {
                  let r=self.editor.transact("Применить модификаторы",|p|{
@@ -1368,7 +1403,7 @@ index c609dc0..f1a9aed 100644
                  });
                  if self.result(r).is_some(){self.update_dirty();}
              }else{ self.bake_modifier_selection(owner,ids); }
-@@ -294,6 +285,33 @@ impl App {
+@@ -294,6 +286,33 @@ impl App {
          })
      }
  
@@ -1402,7 +1437,7 @@ index c609dc0..f1a9aed 100644
      pub(super) fn draw_folder_row(&self,u:&mut Ui,r:[f32;4],owner:u64,curve:bool,folder:u64) {
          let Some(name)=folders(&self.editor.project,owner,curve).and_then(|names|names.get(&folder)) else{return;};
          let [x,y,w,h]=r;let p=u.palette();
-@@ -304,8 +322,19 @@ impl App {
+@@ -304,8 +323,19 @@ impl App {
          u.hits.push(ui::Hit{rect:r,action:Action::StackFolderRow(owner,curve,folder)});
          Icon::DragDots.draw(u,[x+3.,y+6.,13.,15.],p.muted);
          u.disclosure_button([x+17.,y+2.,18.,h-4.],Some(Action::StackFolderExpand(owner,curve,folder)),open);
@@ -2391,10 +2426,10 @@ index 349e805..62c0f69 100644
  }
 diff --git a/crates/core/src/paired_modifiers.rs b/crates/core/src/paired_modifiers.rs
 new file mode 100644
-index 0000000..6e8171c
+index 0000000..ac26670
 --- /dev/null
 +++ b/crates/core/src/paired_modifiers.rs
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,197 @@
 +//! Two-object geometry is evaluated on the worker in the owner's coordinate system.
 +use crate::{CoreError, Mat4, Mesh, ModifierSettings, Vec3, Vertex};
 +use crate::modifiers::{cancelled, geometry_budget};
@@ -2513,6 +2548,7 @@ index 0000000..6e8171c
 +            for j in 0..4 {vertex.color[j]+=src.color[j]*w;}
 +            vertex.extra_uvs.add_weighted(src.extra_uvs,w);
 +        }
++        vertex.color=vertex.color.map(|c|c.clamp(0.,1.));
 +        vertex.position=hit.point.lerp(frame.transform_point3(local),weight).into();
 +        *v=vertex;
 +        groups.push(old_groups[nearest]);
@@ -2651,10 +2687,10 @@ index 3f3e26e..d0167cd 100644
                  self.node_mut(id).unwrap().modifier_input = original.map(Box::new);
              }
 diff --git a/crates/core/tests/modifiers.rs b/crates/core/tests/modifiers.rs
-index 779b00a..059e278 100644
+index 779b00a..0e4b67f 100644
 --- a/crates/core/tests/modifiers.rs
 +++ b/crates/core/tests/modifiers.rs
-@@ -512,3 +512,68 @@ fn stack_folders_keep_empty_anchors_and_move_all_children_in_evaluation_order()
+@@ -512,3 +512,70 @@ fn stack_folders_keep_empty_anchors_and_move_all_children_in_evaluation_order()
      assert_eq!(Tree::read(t.flat().into_iter(),&names,&t.positions()),t);
      assert!(!t.move_folder(2,Drop::After(Item::Row(20))));
  }
@@ -2722,6 +2758,8 @@ index 779b00a..059e278 100644
 +    for (a,b) in blended.vertices.iter().zip(goal.vertices.iter()) {
 +        assert!(Vec3::from(a.position).distance(b.position.into())<1e-5);
 +    }
++    e.apply_modifiers(1).unwrap();
++    e.project.validate().unwrap();
 +}
 diff --git a/crates/core/tests/workspace17.rs b/crates/core/tests/workspace17.rs
 index dd58207..bfef679 100644

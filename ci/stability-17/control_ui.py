@@ -115,11 +115,12 @@ if exe.exists() and os.environ.get("NATIVE_CONTROLS_QA"):
     result["native_resources"]={k:report["report"][k] for k in ("joints","meshes","textures","materials","clips","vertices")}
     assert result["native_widgets"]==len(session.rig.widgets)
     run(["--render",path,out/"rest.png","640","640","0","--transparent"])
-    def contours():
+    def contours(all_widgets=False):
         deps=bpy.context.evaluated_depsgraph_get()
         arm=rig.evaluated_get(deps)
         outlines={}
-        for name,_,_,_ in checks:
+        names=[b[1] for slot,b in session.rig.bones.items() if slot in session.rig.widgets] if all_widgets else [name for name,_,_,_ in checks]
+        for name in names:
             slot=next(i for i,(_,n) in session.rig.bones.items() if n==name)
             b=arm.pose.bones[name]
             w=node_by_slot[slot]["extras"]["artworkRig"]["widget"]
@@ -127,6 +128,7 @@ if exe.exists() and os.environ.get("NATIVE_CONTROLS_QA"):
             outlines[name]={"points":[list(m @ Vector(v)) for v in w["vertices"]],"edges":w["edges"]}
         return outlines
     samples={"rest":contours()}
+    (out/"all-rest.json").write_text(json.dumps(contours(True),separators=(",",":")),encoding="utf-8")
     previous=path
     for name,kind,vector,target in checks:
         destination=work/(name+".3dart")
@@ -189,7 +191,8 @@ if exe.exists() and os.environ.get("NATIVE_CONTROLS_QA"):
         assert proc.returncode==0
         session.solve=solve_original
         w=json.loads((out/"window"/"window.json").read_text(encoding="utf8"))
-        result["window"]={"ready_s":w["renderer_ready_s"],"responded":sum(x["ok"] for x in w["messages"]),
+        drag=json.loads((out/"window"/"drag.json").read_text(encoding="utf-8"))
+        result["window"]={"controller":drag["controller"],"driven_bones":drag["events"][-1]["changed_bones"],"ready_s":w["renderer_ready_s"],"responded":sum(x["ok"] for x in w["messages"]),
                           "total":len(w["messages"]),"max_ms":max(x["ms"] for x in w["messages"])}
     save()
 session.close()

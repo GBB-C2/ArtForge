@@ -28,6 +28,7 @@ jobs:
         run: |
           $env:ARP_WORK = Join-Path $env:RUNNER_TEMP 'arp-import'
           $env:ARP_PACKAGE = Join-Path $env:RUNNER_TEMP 'prior/3D-Artwork'
+          Write-Host "Applying the verified controller export patch"
           git -C $env:ARP_PACKAGE -c core.autocrlf=false apply --whitespace=nowarn "$env:GITHUB_WORKSPACE/ci/stability-17/check-blender.patch"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python ci/arp-import/prepare_env.py

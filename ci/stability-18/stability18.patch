@@ -1,5 +1,5 @@
 diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
-index 57e8f59..689a147 100644
+index 57e8f59..890c1bf 100644
 --- a/crates/app/src/app.rs
 +++ b/crates/app/src/app.rs
 @@ -92,6 +92,8 @@ mod number_defaults;
@@ -47,6 +47,15 @@ index 57e8f59..689a147 100644
              focus_pick: None,
              camera_effects: Default::default(),
              path_pick: None,
+@@ -1146,7 +1156,7 @@ impl App {
+         self.dirty = self.editor.project != self.saved_snapshot || self.editor.has_staged();
+     }
+     fn has_modal(&self) -> bool {
+-        self.confirm_new || self.collision_popup_open() || self.environments.open
++        self.confirm_new || self.procedural.folder_palette.is_some() || self.collision_popup_open() || self.environments.open
+             || self.nodes_open()
+             || self.dialog.is_some()
+             || self.overwrite.is_some()
 @@ -1577,7 +1587,7 @@ impl App {
                  if !Self::workflow_preference_field(&slider.action) {self.editor.cancel_edit();}
                  self.restore_slider_preferences(slider);
@@ -74,12 +83,13 @@ index 57e8f59..689a147 100644
              Action::ToggleProjectMenu | Action::ToggleViewMenu | Action::ToggleBodyMenu => {
                  let menu = match a {
                      Action::ToggleProjectMenu => crate::chrome::Menu::Project,
-@@ -3397,7 +3409,11 @@ impl App {
+@@ -3397,7 +3409,12 @@ impl App {
              Action::MeshOpacity => self.input(a,ui::number_caption((self.preferences.mesh_opacity*100.) as f64)),
              Action::ToolPanelTransparency => self.input(a, ui::number_caption((self.preferences.tool_panel_transparency * 100.) as f64)),
              Action::CameraEffectSearch => self.input(a,self.camera_effects.query.clone()),
 -            Action::NewModifierFolder(..) => {},
 +            Action::NewModifierFolder(o,c) => self.create_stack_folder(o,c),
++            Action::RemoveStackFolder(o,c,id)=>self.ungroup_stack_folder(o,c,id),
 +            Action::FolderEye(o,c,id) => self.folder_look(o,c,id,None),
 +            Action::FolderPalette(o,c,id) => { self.procedural.folder_palette=Some((o,c,id,self.mouse)); },
 +            Action::FolderColor(i) => { if let Some((o,c,id,_))=self.procedural.folder_palette.take(){self.folder_look(o,c,id,Some(i));} },
@@ -87,7 +97,7 @@ index 57e8f59..689a147 100644
              Action::ApplyModifierStack(owner,curve) => self.apply_modifier_stack(owner,curve),
              Action::StackFolderRow(owner,curve,folder) => self.begin_stack_folder_drag(owner,curve,folder),
              Action::StackFolderExpand(owner,curve,folder) => self.toggle_stack_folder(owner,curve,folder),
-@@ -3480,6 +3496,9 @@ impl App {
+@@ -3480,6 +3497,9 @@ impl App {
                  let v = if a == Action::GridSize { grid.size } else { grid.spacing };
                  self.input(a, ui::number_caption(v as f64));
              }
@@ -97,7 +107,7 @@ index 57e8f59..689a147 100644
              Action::ToggleGridSettings => {
                  self.preferences.grid_expanded = !self.preferences.grid_expanded;
                  self.persist_preferences();
-@@ -4117,7 +4136,7 @@ impl App {
+@@ -4117,7 +4137,7 @@ impl App {
          if self.details && !ui::contains(self.report_rect(),self.mouse) {
              self.report_focused = false;
          }
@@ -106,7 +116,7 @@ index 57e8f59..689a147 100644
          self.camera_effect_pointer_focus();
          // A second mouse button must not replace or finish the active gesture.
          if self.drag.is_some() || self.native_picker.is_some() {
-@@ -4191,7 +4210,7 @@ impl App {
+@@ -4191,7 +4211,7 @@ impl App {
                      }
                      return;
                  }
@@ -115,7 +125,7 @@ index 57e8f59..689a147 100644
                  if self.begin_scene_drag(&action) {
                      return;
                  }
-@@ -4415,6 +4434,7 @@ impl App {
+@@ -4415,6 +4435,7 @@ impl App {
              Some(Drag::RouteScroll {owner,list,start,value,scale}) => {
                  self.set_route_scroll(owner,list,value+(p[1]-start)*scale);
              }
@@ -123,7 +133,7 @@ index 57e8f59..689a147 100644
              Some(Drag::CardListScroll {modifiers,start,value,scale}) => {
                  self.set_card_list_scroll(modifiers,value+(p[1]-start)*scale);
              }
-@@ -4714,7 +4734,7 @@ impl App {
+@@ -4714,7 +4735,7 @@ impl App {
                  u.disabled_icon_button([x, 12., 36., 36.], "", icon);
              }
          }
@@ -132,7 +142,7 @@ index 57e8f59..689a147 100644
          u.raw_fitted_label(
              [208., 23., (hx - 224.).max(0.), 18.],
              &format!(
-@@ -4740,11 +4760,11 @@ impl App {
+@@ -4740,11 +4761,11 @@ impl App {
              Icon::Sequence,
          );
          u.quiet_icon_button(
@@ -147,7 +157,7 @@ index 57e8f59..689a147 100644
          );
          self.draw_loose_geometry(&mut u);
          self.draw_mesh_overlay(&mut u);
-@@ -5117,10 +5137,10 @@ impl App {
+@@ -5117,10 +5138,10 @@ impl App {
                  &self.editor.project,
                  self.current_profile(),
                  self.editor.selected,
@@ -160,7 +170,7 @@ index 57e8f59..689a147 100644
          }
          self.draw_node_editor(&mut u);
          if let Some(dialog) = &self.dialog {
-@@ -5487,11 +5507,13 @@ impl App {
+@@ -5487,11 +5508,13 @@ impl App {
              u.button([x+20.,y+146.,half,36.],"Отмена",Action::Cancel,false);
              u.button([x+32.+half,y+146.,half,36.],"Создать сцену",Action::ConfirmNew,true);
          }
@@ -175,7 +185,7 @@ index 57e8f59..689a147 100644
          if self.details && !self.has_modal() && ui::contains(self.report_rect(), self.mouse) {
              self.scroll_report((-delta * 3.).round() as isize); self.redraw(); return;
          }
-@@ -5684,6 +5706,7 @@ impl App {
+@@ -5684,6 +5707,7 @@ impl App {
              return;
          }
          if self.camera_effect_key(&key, ctrl, self.modifiers.alt_key()) { return; }
@@ -184,7 +194,7 @@ index 57e8f59..689a147 100644
          if self.input.is_some() {
              if key == Key::Named(NamedKey::Escape) {
 diff --git a/crates/app/src/camera_controls.rs b/crates/app/src/camera_controls.rs
-index 0c7dd1e..7844fc4 100644
+index 0c7dd1e..56d2ece 100644
 --- a/crates/app/src/camera_controls.rs
 +++ b/crates/app/src/camera_controls.rs
 @@ -164,12 +164,14 @@ impl App {
@@ -205,7 +215,15 @@ index 0c7dd1e..7844fc4 100644
          let expansion = viewport[3] / frame[3].max(1.);
          let mut view = view_from_camera(&camera, viewport);
          view.fov_y = (2. * ((camera.fov_y_radians * 0.5).tan() * expansion).atan())
-@@ -548,7 +550,7 @@ impl App {
+@@ -315,6 +317,7 @@ impl App {
+                 }
+                 self.editor.playing = false;
+                 self.recalled_view = None;
++                self.last_saved_view=None;
+                 self.camera_view = Some(id);
+                 self.tool = Tool::Orbit;
+                 self.status = "Вид из камеры. Замок связывает навигацию с её положением.".into();
+@@ -548,7 +551,7 @@ impl App {
              }
          }
          if self.camera_object_view().is_some() {
@@ -214,7 +232,7 @@ index 0c7dd1e..7844fc4 100644
              // Opaque bars make this region the exact output crop. The expanded
              // projection above preserves the camera lens within the safe frame.
              for rect in [
-@@ -608,6 +610,7 @@ impl App {
+@@ -608,6 +611,7 @@ impl App {
              for (a, b) in edges {
                  u.smooth_segment(a, b, 1., palette.accent);
              }
@@ -222,7 +240,7 @@ index 0c7dd1e..7844fc4 100644
          }
          let widget = self.view_widget_rect();
          let camera_y = widget[1] + widget[3] + 4.;
-@@ -857,29 +860,7 @@ impl App {
+@@ -857,29 +861,7 @@ impl App {
              Action::CameraTool(C::Thirds),
              lens.thirds,
          );
@@ -836,12 +854,13 @@ index cfb8875..98a9df3 100644
          Ok(true)
      }
 diff --git a/crates/app/src/locale/english.rs b/crates/app/src/locale/english.rs
-index d0cc4ef..5fd2ad6 100644
+index d0cc4ef..bb495d2 100644
 --- a/crates/app/src/locale/english.rs
 +++ b/crates/app/src/locale/english.rs
-@@ -1,5 +1,20 @@
+@@ -1,5 +1,21 @@
  //! English workspace text. Numbered slots preserve dynamic values and their order.
  pub(super) static LABELS: &[(&str, &str)] = &[
++    ("Расформировать папку","Ungroup folder"),
 +    ("Переход формы", "Shape Blend"),
 +    ("Соединение мешей", "Mesh Bridge"),
 +    ("Переход, %", "Blend, %"),
@@ -885,13 +904,14 @@ index 255defb..ed66060 100644
  }
  
 diff --git a/crates/app/src/locale/translations.rs b/crates/app/src/locale/translations.rs
-index a717a83..a8e9c2e 100644
+index a717a83..b308519 100644
 --- a/crates/app/src/locale/translations.rs
 +++ b/crates/app/src/locale/translations.rs
-@@ -1,6 +1,22 @@
+@@ -1,6 +1,23 @@
  //! Offline UI catalog keyed by the shared English message. Columns are de, ko, ja and zh-Hans.
  #[rustfmt::skip]
  pub(super) static TEXT: &[(&str, [&str; 4])] = &[
++    ("Ungroup folder",["Ordner auflösen","폴더 그룹 해제","フォルダーを解除","解散文件夹"]),
 +    ("Shape Blend", ["Formübergang", "형태 혼합", "形状ブレンド", "形状混合"]),
 +    ("Mesh Bridge", ["Mesh-Brücke", "메시 브리지", "メッシュブリッジ", "网格桥接"]),
 +    ("Blend, %", ["Übergang, %", "혼합, %", "ブレンド, %", "混合, %"]),
@@ -1133,10 +1153,31 @@ index 701f4d6..4b5353e 100644
          S::Bend{offset,..}=>offset,
          S::Wave{amplitude,cycles,phase_deg,..}=>match field { 1 => amplitude, 2 => cycles, 3 => phase_deg, _ => return String::new() },
 diff --git a/crates/app/src/modifier_controls_tests.rs b/crates/app/src/modifier_controls_tests.rs
-index d000e67..7e912cb 100644
+index d000e67..945e207 100644
 --- a/crates/app/src/modifier_controls_tests.rs
 +++ b/crates/app/src/modifier_controls_tests.rs
-@@ -939,11 +939,10 @@ fn named_stack_folders_preserve_order_selection_and_document_history() {
+@@ -346,7 +346,7 @@ fn modifier_panels_and_popups_are_reachable_in_both_themes_and_narrow_panels() {
+     }
+ }
+ #[test]
+-fn short_inspector_scroll_reaches_apply_and_bakes_the_visible_instance() {
++fn short_inspector_toolbar_applies_and_bakes_the_visible_instance() {
+     for scale in [1., 2.] {
+         let mut a = app();
+         a.scale = scale;
+@@ -355,8 +355,9 @@ fn short_inspector_scroll_reaches_apply_and_bakes_the_visible_instance() {
+         add(&mut a, K::Array);
+         a.editor.evaluated().unwrap();
+         let before = a.editor.project.clone();
+-        a.inspector_scroll = a.inspector_max_scroll();
+-        let p = point(&mut a, Action::Modifier(M::Apply(1)), false);
++        a.inspector_scroll=0.;
++        let p=point(&mut a,Action::ApplyModifierStack(1,false),false);
++        assert!(a.ui.action_point(&Action::Modifier(M::Apply(1))).is_none());
+         assert!(ui::contains(a.properties_content_rect(), p));
+         a.mouse_move(p);
+         a.click_ui_control();
+@@ -939,11 +940,10 @@ fn named_stack_folders_preserve_order_selection_and_document_history() {
      let second=add(&mut a,K::Array);
      let before=a.editor.project.clone();
      let history=a.editor.undo_len();
@@ -1152,7 +1193,7 @@ index d000e67..7e912cb 100644
      let id=a.stack_folder(1,false).unwrap();
      let node=a.editor.project.node(1).unwrap();
      assert_eq!(node.modifiers.iter().map(|m|(m.id,m.folder)).collect::<Vec<_>>(),vec![(first,None),(second,Some(id))]);
-@@ -1118,3 +1117,42 @@ fn editable_text_exposes_the_full_add_menu_and_keeps_the_caption() {
+@@ -1118,3 +1118,47 @@ fn editable_text_exposes_the_full_add_menu_and_keeps_the_caption() {
          a.editor.undo();
      }
  }
@@ -1194,9 +1235,14 @@ index d000e67..7e912cb 100644
 +    let kind=DropdownKind::TargetMesh(1,second);
 +    a.ui=a.build_ui();a.open_dropdown(kind);a.choose_dropdown(1);
 +    assert_eq!(a.editor.project.node(1).unwrap().modifiers[1].settings.mesh_target(),Some(2));
++    let before=a.editor.project.clone();a.action(Action::RemoveStackFolder(1,false,f));
++    let node=a.editor.project.node(1).unwrap();
++    assert!(node.modifier_folders.is_empty() && node.modifiers.len()==2);
++    assert!(node.modifiers.iter().all(|m|m.folder.is_none()));
++    a.action(Action::Undo);assert_eq!(a.editor.project,before);
 +}
 diff --git a/crates/app/src/modifier_folders.rs b/crates/app/src/modifier_folders.rs
-index c609dc0..8cf54ae 100644
+index c609dc0..f1a9aed 100644
 --- a/crates/app/src/modifier_folders.rs
 +++ b/crates/app/src/modifier_folders.rs
 @@ -24,10 +24,7 @@ impl App {
@@ -1256,7 +1302,41 @@ index c609dc0..8cf54ae 100644
                  });
                  if self.result(r).is_some(){self.update_dirty();}
              }else{ self.bake_modifier_selection(owner,ids); }
-@@ -304,8 +295,18 @@ impl App {
+@@ -294,6 +285,33 @@ impl App {
+         })
+     }
+ 
++    pub(super) fn ungroup_stack_folder(&mut self,owner:u64,curve:bool,id:u64) {
++        if !self.stack_context(owner,curve){return;}
++        let Some(mut tree)=self.stack_tree(owner,curve) else{return;};
++        let Some(index)=tree.roots.iter().position(|&item|item==Item::Folder(id)) else{return;};
++        let members=tree.children.remove(&id).unwrap_or_default();
++        tree.roots.splice(index..=index,members.into_iter().map(Item::Row));
++        if curve {
++            let mut c=self.editor.project.node(owner).unwrap().curve.clone().unwrap();
++            c.modifier_folders.remove(&id);c.modifier_folder_positions=tree.positions();
++            c.folder_appearance.colors.remove(&id);c.folder_appearance.hidden.remove(&id);
++            order_rows(&mut c.modifiers,&tree,|m|m.id,|m,f|m.folder=f);
++            if !self.save_curve_stack(owner,c){return;}
++        }else{
++            let result=self.editor.transact("Расформировать папку",|p|{
++                let n=p.node_mut(owner).unwrap();
++                n.modifier_folders.remove(&id);n.modifier_folder_positions=tree.positions();
++                n.folder_appearance.colors.remove(&id);n.folder_appearance.hidden.remove(&id);
++                order_rows(&mut n.modifiers,&tree,|m|m.id,|m,f|m.folder=f);
++            });
++            if self.result(result).is_none(){return;}
++            self.invalidate_geometry();self.update_dirty();
++        }
++        if self.procedural.folder_view==Some((owner,curve,id)){self.procedural.folder_view=None;}
++        self.procedural.collapsed_folders.remove(&(owner,curve,id));
++        self.redraw();
++    }
++
+     pub(super) fn draw_folder_row(&self,u:&mut Ui,r:[f32;4],owner:u64,curve:bool,folder:u64) {
+         let Some(name)=folders(&self.editor.project,owner,curve).and_then(|names|names.get(&folder)) else{return;};
+         let [x,y,w,h]=r;let p=u.palette();
+@@ -304,8 +322,19 @@ impl App {
          u.hits.push(ui::Hit{rect:r,action:Action::StackFolderRow(owner,curve,folder)});
          Icon::DragDots.draw(u,[x+3.,y+6.,13.,15.],p.muted);
          u.disclosure_button([x+17.,y+2.,18.,h-4.],Some(Action::StackFolderExpand(owner,curve,folder)),open);
@@ -1266,20 +1346,21 @@ index c609dc0..8cf54ae 100644
 +        let shown=appearance.shows(Some(folder));
 +        let color=appearance.colors.get(&folder).copied().map(super::folder_palette::folder_rgb).unwrap_or(p.muted);
 +        Icon::Folder.draw(u,[x+37.,y+5.,18.,17.],color);
-+        self.stack_title(u,[x+59.,y+2.,(w-116.).max(1.),h-4.],owner,curve,folder,true,name,if shown{p.text}else{p.muted});
++        self.stack_title(u,[x+59.,y+2.,(w-139.).max(1.),h-4.],owner,curve,folder,true,name,if shown{p.text}else{p.muted});
 +        if self.modifier_editable(owner) {
-+            let swatch=[x+w-52.,y+2.,23.,h-4.];
++            let swatch=[x+w-75.,y+2.,23.,h-4.];
 +            u.hits.push(ui::Hit{rect:swatch,action:Action::FolderPalette(owner,curve,folder)});
 +            u.rounded_rect([swatch[0]+5.,y+h*0.5-6.,12.,12.],p.text,6.);
 +            u.rounded_rect([swatch[0]+6.,y+h*0.5-5.,10.,10.],color,5.);
-+            u.eye_button([x+w-27.,y+2.,25.,h-4.],Action::FolderEye(owner,curve,folder),shown);
++            u.eye_button([x+w-51.,y+2.,25.,h-4.],Action::FolderEye(owner,curve,folder),shown);
++            u.scene_close_button([x+w-25.,y+2.,23.,h-4.],Action::RemoveStackFolder(owner,curve,folder));
 +        }
      }
  
      pub(super) fn draw_stack_drop(&self,u:&mut Ui,owner:u64,curve:bool) {
 diff --git a/crates/app/src/saved_views.rs b/crates/app/src/saved_views.rs
 new file mode 100644
-index 0000000..5f4161c
+index 0000000..630f9d8
 --- /dev/null
 +++ b/crates/app/src/saved_views.rs
 @@ -0,0 +1,104 @@
@@ -1364,7 +1445,7 @@ index 0000000..5f4161c
 +    pub(super) fn start_saved_grid(&mut self){
 +        let Some(track)=self.ui.hits.iter().find(|h|h.action==Action::SavedGridScroll).map(|h|h.rect) else{return;};
 +        let max=self.saved_grid_max() as f32;if max<=0.{return;}
-+        let thumb=(track[3]*2./(max+2.)).clamp(16.,track[3]);
++        let thumb=(track[3]*2./(max+2.)).max(28.).min(track[3]);
 +        let scale=max/(track[3]-thumb).max(1.);
 +        let current=(self.saved_grid_offset as f32).min(max);
 +        let top=track[1]+current/scale;
@@ -1420,7 +1501,7 @@ index 0b8862a..351123b 100644
                          u.disclosure_button([x-23.,y+2.,22.,22.],Some(Action::SceneModifierExpand(*node,*id)),
                              !self.scene_query.trim().is_empty() || !self.scene_tools.closed_modifier_materials.contains(&(*node,*id)));
 diff --git a/crates/app/src/ui.rs b/crates/app/src/ui.rs
-index 8a929ad..13c6470 100644
+index 8a929ad..733f3bf 100644
 --- a/crates/app/src/ui.rs
 +++ b/crates/app/src/ui.rs
 @@ -301,7 +301,7 @@ pub enum DropdownKind {
@@ -1441,11 +1522,12 @@ index 8a929ad..13c6470 100644
      OriginMode(u64,u64,bool),
      Expand(u64,u64), Animate(u64,u64), Bloom(u64,u64), ApplyRow(u64,u64), PickCurve(u64,u64), Orientation(u64,u64,bool),
      Add(poseforge_core::ModifierKind), Select(u64,u64), Toggle(u64,u64), Remove(u64,u64),
-@@ -795,6 +795,14 @@ pub enum Action {
+@@ -795,6 +795,15 @@ pub enum Action {
      ApplyModifierStack(u64, bool),
      StackFolderRow(u64, bool, u64),
      StackFolderExpand(u64, bool, u64),
 +    FolderEye(u64, bool, u64),
++    RemoveStackFolder(u64,bool,u64),
 +    FolderPalette(u64, bool, u64),
 +    FolderColor(u8),
 +    RenameStack(u64, bool, u64, bool),
@@ -1456,7 +1538,7 @@ index 8a929ad..13c6470 100644
      CurvePointSearch(u64),
      CurvePointClear(u64),
      RouteScroll(u64, RouteList, i8),
-@@ -1112,7 +1120,7 @@ impl Action {
+@@ -1112,7 +1121,7 @@ impl Action {
          }
      }
      fn is_search_field(&self) -> bool {
@@ -1465,7 +1547,7 @@ index 8a929ad..13c6470 100644
      }
      fn text_reserve(&self) -> f32 {
          if self.search_clear().is_some() {
-@@ -1125,7 +1133,7 @@ impl Action {
+@@ -1125,7 +1134,7 @@ impl Action {
      pub fn is_field(&self) -> bool {
          if matches!(self, Self::Author(AuthorAction::ArrayDistance)) { return true; }
          if matches!(self,Self::Construction(ConstructionAction::Field(_))|Self::Author(AuthorAction::SimplifyRatio|AuthorAction::MirrorField(_))) {return true;}
@@ -1474,12 +1556,13 @@ index 8a929ad..13c6470 100644
          if matches!(self, Self::BoneDisplay(BoneDisplayAction::BodyColor | BoneDisplayAction::JointColor | BoneDisplayAction::Size(_))) { return true; }
          if matches!(self,Self::Modifier(ModifierAction::Field(..))) {return true;}
          if matches!(self,Self::Fx(FxAction::Field(_)|FxAction::Color|FxAction::KeyColor(_)|FxAction::SmokeColor)) {return true;}
-@@ -1312,7 +1320,10 @@ impl Action {
+@@ -1312,7 +1321,11 @@ impl Action {
              Self::Modifier(ModifierAction::Select(..)) => Some("Shift — диапазон · Ctrl — добавить или снять выделение · перетащите для перемещения"),
              Self::ApplyModifierStack(..) => Some("Применить весь стек, включая папки"),
              Self::StackFolderRow(..) => Some("Перетащите папку или поместите в неё модификаторы"),
 -            Self::NewModifierFolder(..) => Some("Название папки модификаторов"),
 +            Self::NewModifierFolder(..) => Some("Добавить папку"),
++            Self::RemoveStackFolder(..) => Some("Расформировать папку"),
 +            Self::FolderEye(..) => Some("Видимость папки модификаторов"),
 +            Self::FolderPalette(..) => Some("Цвет папки"),
 +            Self::RenameStack(..) => Some("Переименовать"),
@@ -2174,10 +2257,10 @@ index 349e805..6f1f5a8 100644
  }
 diff --git a/crates/core/src/paired_modifiers.rs b/crates/core/src/paired_modifiers.rs
 new file mode 100644
-index 0000000..8f5dba0
+index 0000000..a53d560
 --- /dev/null
 +++ b/crates/core/src/paired_modifiers.rs
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,194 @@
 +//! Two-object geometry is evaluated on the worker in the owner's coordinate system.
 +use crate::{CoreError, Mat4, Mesh, ModifierSettings, Vec3, Vertex};
 +use crate::modifiers::{cancelled, geometry_budget};
@@ -2192,14 +2275,17 @@ index 0000000..8f5dba0
 +    fn distance_squared(self,p:Vec3)->f32 {p.distance_squared(p.clamp(self.lo,self.hi))}
 +}
 +struct Branch { bounds:Bounds, start:usize, end:usize, children:Option<(usize,usize)> }
-+struct Surface { triangles:Vec<[Vec3;3]>, branches:Vec<Branch> }
++struct Triangle { points:[Vec3;3], index:usize }
++struct Hit { distance:f32, point:Vec3, triangle:usize, weights:Vec3 }
++struct Surface { triangles:Vec<Triangle>, branches:Vec<Branch> }
 +impl Surface {
 +    fn new(mesh:&Mesh, frame:Mat4, cancel:&AtomicBool)->Result<Self,CoreError>{
++        geometry_budget(mesh.vertices.len(),mesh.indices.len()/3)?;
 +        let mut triangles=Vec::with_capacity(mesh.indices.len()/3);
 +        for (i,t) in mesh.indices.chunks_exact(3).enumerate() {
 +            if i%1024==0 {cancelled(cancel)?;}
 +            let [a,b,c]=[t[0],t[1],t[2]].map(|i|frame.transform_point3(Vec3::from(mesh.vertices[i as usize].position)));
-+            if (b-a).cross(c-a).length_squared()>1e-20 {triangles.push([a,b,c]);}
++            if (b-a).cross(c-a).length_squared()>1e-20 {triangles.push(Triangle{points:[a,b,c],index:i});}
 +        }
 +        if triangles.is_empty(){return Err(CoreError::Invalid("Для этой операции нужны грани целевого меша".into()));}
 +        let mut s=Self{triangles,branches:Vec::new()};
@@ -2209,7 +2295,7 @@ index 0000000..8f5dba0
 +    fn split(&mut self,start:usize,end:usize,cancel:&AtomicBool)->Result<usize,CoreError>{
 +        cancelled(cancel)?;
 +        let mut bounds=Bounds::empty();
-+        for tri in &self.triangles[start..end]{for &p in tri{bounds.add(p);}}
++        for (i,tri) in self.triangles[start..end].iter().enumerate(){if i%4096==0{cancelled(cancel)?;}for p in tri.points{bounds.add(p);}}
 +        let id=self.branches.len();
 +        self.branches.push(Branch{bounds,start,end,children:None});
 +        if end-start>12 {
@@ -2217,7 +2303,7 @@ index 0000000..8f5dba0
 +            let axis=if span.x>=span.y && span.x>=span.z {0}else if span.y>=span.z{1}else{2};
 +            let mid=(end-start)/2;
 +            self.triangles[start..end].select_nth_unstable_by(mid,|a,b|{
-+                let center=|t:&[Vec3;3]|t[0][axis]+t[1][axis]+t[2][axis];
++                let center=|t:&Triangle|t.points[0][axis]+t.points[1][axis]+t.points[2][axis];
 +                center(a).total_cmp(&center(b))
 +            });
 +            let left=self.split(start,start+mid,cancel)?;
@@ -2227,25 +2313,82 @@ index 0000000..8f5dba0
 +        Ok(id)
 +    }
 +    fn closest(&self,p:Vec3)->Vec3{
-+        let mut best=(f32::INFINITY,p);
-+        self.visit(0,p,&mut best);
-+        best.1
++        self.sample(p).point
 +    }
-+    fn visit(&self,id:usize,p:Vec3,best:&mut (f32,Vec3)){
++    fn sample(&self,p:Vec3)->Hit {
++        let mut best=Hit{distance:f32::INFINITY,point:p,triangle:0,weights:Vec3::X};
++        self.visit(0,p,&mut best);best
++    }
++    fn visit(&self,id:usize,p:Vec3,best:&mut Hit){
 +        let b=&self.branches[id];
-+        if b.bounds.distance_squared(p)>=best.0{return;}
++        if b.bounds.distance_squared(p)>=best.distance{return;}
 +        if let Some((l,r))=b.children {
 +            let near_left=self.branches[l].bounds.distance_squared(p)<=self.branches[r].bounds.distance_squared(p);
 +            for child in if near_left {[l,r]}else{[r,l]} {self.visit(child,p,best);}
 +        }else{
-+            for &[a,b,c] in &self.triangles[b.start..b.end] {
++            for triangle in &self.triangles[b.start..b.end] {
++                let [a,b,c]=triangle.points;
 +                let w=crate::specials::closest_bary(p,a,b,c);
 +                let at=a*w.x+b*w.y+c*w.z;
 +                let distance=p.distance_squared(at);
-+                if distance<best.0 {*best=(distance,at);}
++                if distance<best.distance {*best=Hit{distance,point:at,triangle:triangle.index,weights:w};}
 +            }
 +        }
 +    }
++}
++
++fn mesh_bounds(mesh:&Mesh)->Bounds {
++    let mut bounds=Bounds::empty();
++    for vertex in &mesh.vertices {bounds.add(vertex.position.into());}
++    bounds
++}
++
++fn remap(point:Vec3,from:Bounds,to:Bounds)->Vec3 {
++    let unit=(point-from.center())/(from.hi-from.lo).max(Vec3::splat(1e-9));
++    to.center()+unit*(to.hi-to.lo)
++}
++
++// Use the denser target as the sampling grid when a coarse source cannot describe
++// its silhouette. Sample color and each UV layer from the nearest source triangle.
++fn blend_dense_target(source:&Mesh,target:&Mesh,frame:Mat4,weight:f32,groups:&mut Vec<u64>,cancel:&AtomicBool)->Result<Mesh,CoreError>{
++    geometry_budget(target.vertices.len(),target.indices.len()/3)?;
++    let surface=Surface::new(source,Mat4::IDENTITY,cancel)?;
++    let source_bounds=surface.branches[0].bounds;
++    let target_bounds=mesh_bounds(target);
++    let mut mesh=source.clone();
++    mesh.vertices=target.vertices.clone();mesh.indices=target.indices.clone();mesh.topology=target.topology.clone();
++    let mut triangle_materials=Vec::with_capacity(source.indices.len()/3);
++    for f in 0..source.face_count(){
++        triangle_materials.extend(std::iter::repeat_n(source.face_material(f),source.face_vertices(f).unwrap().len()-2));
++    }
++    let old_groups=std::mem::take(groups);
++    let mut sampled_materials=Vec::with_capacity(mesh.vertices.len());
++    for (i,v) in mesh.vertices.iter_mut().enumerate(){
++        if i%128==0{cancelled(cancel)?;}
++        let local=Vec3::from(v.position);
++        let hit=surface.sample(remap(local,target_bounds,source_bounds));
++        let indices=&source.indices[3*hit.triangle..3*hit.triangle+3];
++        let corner=hit.weights.max_element();
++        let k=if hit.weights.x==corner{0}else if hit.weights.y==corner{1}else{2};
++        let nearest=indices[k] as usize;
++        let mut vertex=source.vertices[nearest];
++        vertex.uv=[0.;2];vertex.color=[0.;4];vertex.extra_uvs=Default::default();
++        for (k,&index) in indices.iter().enumerate(){
++            let src=&source.vertices[index as usize];let w=hit.weights[k];
++            for j in 0..2 {vertex.uv[j]+=src.uv[j]*w;}
++            for j in 0..4 {vertex.color[j]+=src.color[j]*w;}
++            vertex.extra_uvs.add_weighted(src.extra_uvs,w);
++        }
++        vertex.position=hit.point.lerp(frame.transform_point3(local),weight).into();
++        *v=vertex;
++        groups.push(old_groups[nearest]);
++        sampled_materials.push(triangle_materials[hit.triangle]);
++    }
++    let mut topology=crate::modifier_geometry::topology(&mesh);
++    if let Some(t)=&mesh.topology{topology.uv_seams=t.uv_seams.clone();}
++    topology.face_materials=topology.faces.iter().map(|f|sampled_materials[f[0] as usize]).collect::<Vec<_>>().into();
++    mesh.topology=Some(topology);
++    crate::modifier_geometry::finish(mesh,groups,cancel,true)
 +}
 +
 +pub(super) fn apply(source:&Mesh,settings:ModifierSettings,target:Option<&(Mesh,Mat4)>,groups:&mut Vec<u64>,cancel:&AtomicBool)->Result<Mesh,CoreError>{
@@ -2257,16 +2400,16 @@ index 0000000..8f5dba0
 +            let mut mesh=source.clone();
 +            let weight=factor*factor*(3.-2.*factor);
 +            let same=source.vertices.len()==target.vertices.len() && source.indices==target.indices;
-+            let mut bounds=Bounds::empty();
-+            for v in &source.vertices {bounds.add(Vec3::from(v.position));}
-+            let surface=if same {None}else{Some(Surface::new(target,*frame,cancel)?)};
++            if !same && target.indices.len()>source.indices.len() && !source.indices.is_empty(){
++                return blend_dense_target(source,target,*frame,weight,groups,cancel);
++            }
++            let bounds=mesh_bounds(source);
++            let surface=if same {None}else{Some(Surface::new(target,Mat4::IDENTITY,cancel)?)};
 +            for (i,v) in mesh.vertices.iter_mut().enumerate(){
 +                if i%128==0 {cancelled(cancel)?;}
 +                let p=Vec3::from(v.position);
 +                let dest=if let Some(s)=&surface {
-+                    let b=s.branches[0].bounds;
-+                    let fraction=(p-bounds.center())/(bounds.hi-bounds.lo).max(Vec3::splat(1e-9));
-+                    s.closest(b.center()+fraction*(b.hi-b.lo))
++                    frame.transform_point3(s.closest(remap(p,bounds,s.branches[0].bounds)))
 +                }else{frame.transform_point3(target.vertices[i].position.into())};
 +                v.position=p.lerp(dest,weight).to_array();
 +            }
@@ -2359,10 +2502,10 @@ index 8b4d595..7bfa35d 100644
      let (d1,d2)=(ab.dot(ap),ac.dot(ap));
      if d1<=0.&&d2<=0. {return Vec3::X;}
 diff --git a/crates/core/tests/modifiers.rs b/crates/core/tests/modifiers.rs
-index 779b00a..5fdebe0 100644
+index 779b00a..059e278 100644
 --- a/crates/core/tests/modifiers.rs
 +++ b/crates/core/tests/modifiers.rs
-@@ -512,3 +512,63 @@ fn stack_folders_keep_empty_anchors_and_move_all_children_in_evaluation_order()
+@@ -512,3 +512,68 @@ fn stack_folders_keep_empty_anchors_and_move_all_children_in_evaluation_order()
      assert_eq!(Tree::read(t.flat().into_iter(),&names,&t.positions()),t);
      assert!(!t.move_folder(2,Drop::After(Item::Row(20))));
  }
@@ -2425,6 +2568,11 @@ index 779b00a..5fdebe0 100644
 +    let blended=prepared.evaluate(&AtomicBool::new(false)).unwrap();
 +    blended.validate_topology().unwrap();
 +    assert_ne!(blended.vertices,e.project.mesh(10).unwrap().vertices);
++    let goal=e.project.mesh(11).unwrap();
++    assert_eq!(blended.vertices.len(),goal.vertices.len());
++    for (a,b) in blended.vertices.iter().zip(goal.vertices.iter()) {
++        assert!(Vec3::from(a.position).distance(b.position.into())<1e-5);
++    }
 +}
 diff --git a/crates/core/tests/workspace17.rs b/crates/core/tests/workspace17.rs
 index dd58207..bfef679 100644

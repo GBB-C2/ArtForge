@@ -55,7 +55,9 @@ def drag_control(win, hwnd, output):
             origin=wintypes.POINT(0,0)
             win.ClientToScreen(hwnd,ctypes.byref(origin))
             image=ImageGrab.grab(bbox=(origin.x,origin.y,origin.x+width,origin.y+height))
-            if image.getbbox():image.save(output/name)
+            if image.getbbox():
+                image.save(output/name)
+                return image
         except Exception as e: print("Window image",e)
     target="c_hand_ik.l"
     shape=data["frames"]["rest"][target]
@@ -115,8 +117,18 @@ def drag_control(win, hwnd, output):
                         directory=Path(os.environ["ARTWORK_RIG_DIR"])
                         if not any(directory.glob("request-*.json")) and not any(directory.glob("reply-*.json")):
                             break
-                    time.sleep(2.0)
-                    shot("after.png")
+                    # The solved-status message is much wider than the waiting
+                    # message in the Russian demo workspace.
+                    deadline=time.monotonic()+26
+                    while time.monotonic()<deadline:
+                        time.sleep(.65)
+                        displayed=shot("after.png")
+                        if displayed is None:continue
+                        status=displayed.crop((10,height-25,min(width-100,600),height-4)).convert("L")
+                        ink=status.point(lambda n:255 if n>115 else 0).getbbox()
+                        if ink and ink[2]>300 and time.monotonic()>deadline-23:
+                            break
+                    else:print("Waiting for solved status exceeded 26 seconds",flush=True)
                     info={"controller":target,"client":[width,height],"scale":scale,"attempts":tries,"events":events,"method":method}
                     (output/"drag.json").write_text(json.dumps(info,indent=2))
                     return
@@ -149,7 +161,10 @@ def main():
         trace = output / "window-import.jsonl"
         demo_settings=output/"demo-settings.json"
         demo_settings.write_text(json.dumps({"language":"ru","accent":"red"}),encoding="utf-8")
-        env = dict(os.environ, ARTWORK_IMPORT_TRACE=str(trace), POSEFORGE_SETTINGS=str(demo_settings))
+        recovery=Path(os.environ["ARP_WORK"])/"viewport-recovery"
+        recovery.mkdir(exist_ok=True)
+        env = dict(os.environ, ARTWORK_IMPORT_TRACE=str(trace), POSEFORGE_SETTINGS=str(demo_settings),
+                   POSEFORGE_RECOVERY_DIR=str(recovery))
         proc = subprocess.Popen([str(binary), str(scene)], cwd=output, stdout=message_log, stderr=error_log, env=env)
         try:
             while time.monotonic() - start < 70:
@@ -196,10 +211,19 @@ def main():
             if hwnd:
                 win.PostMessageW(hwnd, 0x0010, 0, 0)
             try:
-                proc.wait(timeout=3)
+                proc.wait(timeout=25)
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=5)
+
+    saved=next(recovery.glob("*.3dart"))
+    project=json.loads(saved.read_text(encoding="utf-8-sig"))
+    if "project" in project:project=project["project"]
+    inputs=[n for n in project["nodes"] if (n.get("blender_rig") or {}).get("input")]
+    assert len(inputs)==1 and inputs[0]["name"]=="c_hand_ik.l",[(n["name"],n["id"]) for n in inputs]
+    edited=inputs[0]["blender_rig"]["input"]
+    assert any(abs(v)>0.001 for v in edited["translation"]),edited
+    (output/"recovered-pose.json").write_text(json.dumps({"name":inputs[0]["name"],"input":edited}),encoding="utf-8")
 
 
 if __name__ == "__main__":

@@ -1477,6 +1477,19 @@ index 0000000..ea78170
 +    p.node_mut(1).unwrap().locked = true;
 +    assert_eq!(pick(&p, point), None);
 +}
+diff --git a/crates/app/src/scene_tools.rs b/crates/app/src/scene_tools.rs
+index b43e741..1e25bca 100644
+--- a/crates/app/src/scene_tools.rs
++++ b/crates/app/src/scene_tools.rs
+@@ -174,7 +174,7 @@ impl App {
+             }
+         })
+     }
+-    fn extending_selection(&self) -> bool {
++    pub(super) fn extending_selection(&self) -> bool {
+         self.modifiers.shift_key() || self.modifiers.control_key()
+     }
+     pub(super) fn extend_selection_at_pointer(&mut self) -> bool {
 diff --git a/crates/core/src/blender_controls.rs b/crates/core/src/blender_controls.rs
 new file mode 100644
 index 0000000..a7cb4d6

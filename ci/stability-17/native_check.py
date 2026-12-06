@@ -25,6 +25,7 @@ result=json.loads((out/"controls.json").read_text())
 binary_hash=hashlib.sha256((package/"3DArtWork.exe").read_bytes()).hexdigest()
 assert binary_hash==(package/"SHA256SUMS.txt").read_text(encoding="utf-8-sig").split()[0].lower()
 result["binary_sha256"]=binary_hash
+assert hashlib.sha256(Path(cfg["blend"]).read_bytes()).hexdigest()==src["blend_sha256"]
 images=[out/"rest.png"]+[out/(n+".png") for n in result["edits"]]
 for a,b in zip(images,images[1:]):
     with Image.open(a) as aa,Image.open(b) as bb:

@@ -112,6 +112,7 @@ if exe.exists() and os.environ.get("NATIVE_CONTROLS_QA"):
         return stdout
     report=json.loads(run(["--import-report",path]))
     result["native_widgets"]=report["report"]["rig_controls"]
+    result["native_resources"]={k:report["report"][k] for k in ("joints","meshes","textures","materials","clips","vertices")}
     assert result["native_widgets"]==len(session.rig.widgets)
     run(["--render",path,out/"rest.png","640","640","0","--transparent"])
     def contours():

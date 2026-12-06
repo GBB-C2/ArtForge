@@ -1,4 +1,4 @@
-name: Check controller interchange with the first native candidate
+name: Drag a real Mike wrist in the shipped Windows viewport
 on:
   push:
     branches: [codex/stability-17-check-candidate]
@@ -22,23 +22,18 @@ jobs:
           name: 3D-Artwork-0.48.3-Stability-17-Windows-x64
           path: ${{ runner.temp }}/candidate
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          run-id: 47680197020
+          run-id: 47684076448
       - shell: pwsh
         run: |
           $env:ARP_WORK = Join-Path $env:RUNNER_TEMP 'arp-import'
           $env:ARP_PACKAGE = Join-Path $env:RUNNER_TEMP 'candidate/3D-Artwork'
           $env:NATIVE_CONTROLS_QA = '1'
           $env:PYTHONUTF8 = '1'
-          python -c "import subprocess,pathlib;pathlib.Path('early.patch').write_bytes(subprocess.check_output(['git','show','aba4412feb1265e95be2082c5298f70fc1f86560:ci/stability-17/stability17.patch']))"
-          git -C $env:ARP_PACKAGE -c core.autocrlf=false apply --reverse --include="addons/blender/*" --whitespace=nowarn "$env:GITHUB_WORKSPACE/early.patch"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git -C $env:ARP_PACKAGE -c core.autocrlf=false apply --include="addons/blender/*" --whitespace=nowarn "$env:GITHUB_WORKSPACE/ci/stability-17/stability17.patch"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python ci/arp-import/prepare_env.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install --disable-pip-version-check --only-binary=:all: pillow
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python ci/stability-17/native_check.py
+          python ci/stability-17/native_ui.py
           exit $LASTEXITCODE
       - if: always()
         uses: actions/upload-artifact@v4

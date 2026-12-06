@@ -1,3 +1,540 @@
+diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
+index 57e8f59..1b379bd 100644
+--- a/crates/app/src/app.rs
++++ b/crates/app/src/app.rs
+@@ -92,6 +92,7 @@ mod number_defaults;
+ mod fluid_preview;
+ #[path = "lens_controls.rs"]
+ mod lens_controls;
++mod saved_views;
+ #[path = "camera_effect_controls.rs"]
+ mod camera_effect_controls;
+ #[path = "light_controls.rs"]
+@@ -278,6 +279,7 @@ mod color_swatches;
+ mod modifier_controls;
+ #[path = "modifier_folders.rs"]
+ mod modifier_folders;
++mod folder_palette;
+ use poseforge_core::modifier_tree;
+ #[path = "optical_controls.rs"]
+ mod optical_controls;
+@@ -395,6 +397,7 @@ enum Drag {
+     Node(node_editor::NodeDrag),
+     NodePan(node_editor::NodePan),
+     RouteScroll { owner: u64, list: ui::RouteList, start: f32, value: f32, scale: f32 },
++    SavedGrid {start:f32,value:f32,scale:f32},
+     CardListScroll { modifiers: bool, start: f32, value: f32, scale: f32 },
+     ObjectScroll {
+         start: f32,
+@@ -667,6 +670,10 @@ struct App {
+     solo_light: Option<usize>,
+     recalled_view: Option<poseforge_core::Camera>,
+     last_saved_view: Option<usize>,
++    view_query: String,
++    view_normals_expanded: bool,
++    saved_grid_offset: usize,
++    saved_strip_offset: usize,
+     focus_pick: Option<u64>,
+     camera_effects: camera_effect_controls::State,
+     path_pick: Option<curve_binding_controls::BindingTarget>,
+@@ -878,6 +885,7 @@ impl App {
+             solo_light: None,
+             recalled_view: None,
+             last_saved_view: None,
++            view_query:String::new(), view_normals_expanded:false, saved_grid_offset:0, saved_strip_offset:0,
+             focus_pick: None,
+             camera_effects: Default::default(),
+             path_pick: None,
+@@ -1577,7 +1585,7 @@ impl App {
+                 if !Self::workflow_preference_field(&slider.action) {self.editor.cancel_edit();}
+                 self.restore_slider_preferences(slider);
+             } else if !matches!(drag, Drag::StackFolder{..} | Drag::ModifierMask | Drag::ClothPins | Drag::Construction(_) | Drag::ToolPanel {..} | Drag::ToolPanelScroll {..} | Drag::ComponentSelection(_) | Drag::LiveParameter(_) | Drag::ModelingGrip(_) | Drag::KnifePoint(_) | Drag::LoopBatch(_) | Drag::SectionGrip(_)
+-                | Drag::Scrollbar {..} | Drag::Orbit {..} | Drag::Pan {..} | Drag::ViewWidget {..} | Drag::RouteScroll {..} | Drag::CardListScroll {..} | Drag::ObjectScroll {..}) {
++                | Drag::Scrollbar {..} | Drag::Orbit {..} | Drag::Pan {..} | Drag::ViewWidget {..} | Drag::RouteScroll {..} | Drag::SavedGrid{..} | Drag::CardListScroll {..} | Drag::ObjectScroll {..}) {
+                 self.editor.cancel_edit();
+                 self.restore_animation_drag(&drag);
+                 if matches!(drag, Drag::Uv(_) | Drag::Mesh(_) | Drag::ModifierGrip(_) | Drag::Weights(_) | Drag::Curve(_) | Drag::PrimitiveDraw(_)) {
+@@ -1615,6 +1623,7 @@ impl App {
+         self.last_light_target = None;
+         self.recalled_view = None;
+         self.last_saved_view = None;
++        self.saved_grid_offset=0; self.saved_strip_offset=0; self.view_query.clear(); self.procedural.folder_palette=None;
+         self.camera_effects = Default::default();
+         self.focus_pick = None;
+         self.path_pick = None;
+@@ -3217,7 +3226,8 @@ impl App {
+                 self.persist_preferences();
+                 self.redraw();
+             }
+-            Action::ViewNormals => { self.menu = Some(crate::chrome::Menu::Normals); }
++            Action::ViewSearch => self.input(a,self.view_query.clone()),
++            Action::ViewNormals => { self.view_normals_expanded=!self.view_normals_expanded; self.menu=Some(crate::chrome::Menu::View); }
+             Action::ToggleProjectMenu | Action::ToggleViewMenu | Action::ToggleBodyMenu => {
+                 let menu = match a {
+                     Action::ToggleProjectMenu => crate::chrome::Menu::Project,
+@@ -3397,7 +3407,11 @@ impl App {
+             Action::MeshOpacity => self.input(a,ui::number_caption((self.preferences.mesh_opacity*100.) as f64)),
+             Action::ToolPanelTransparency => self.input(a, ui::number_caption((self.preferences.tool_panel_transparency * 100.) as f64)),
+             Action::CameraEffectSearch => self.input(a,self.camera_effects.query.clone()),
+-            Action::NewModifierFolder(..) => {},
++            Action::NewModifierFolder(o,c) => self.create_stack_folder(o,c),
++            Action::FolderEye(o,c,id) => self.folder_look(o,c,id,None),
++            Action::FolderPalette(o,c,id) => { self.procedural.folder_palette=Some((o,c,id,self.mouse)); },
++            Action::FolderColor(i) => { if let Some((o,c,id,_))=self.procedural.folder_palette.take(){self.folder_look(o,c,id,Some(i));} },
++            Action::RenameStack(..) => {},
+             Action::ApplyModifierStack(owner,curve) => self.apply_modifier_stack(owner,curve),
+             Action::StackFolderRow(owner,curve,folder) => self.begin_stack_folder_drag(owner,curve,folder),
+             Action::StackFolderExpand(owner,curve,folder) => self.toggle_stack_folder(owner,curve,folder),
+@@ -3480,6 +3494,9 @@ impl App {
+                 let v = if a == Action::GridSize { grid.size } else { grid.spacing };
+                 self.input(a, ui::number_caption(v as f64));
+             }
++            Action::ToggleViewStrip=>{self.preferences.camera_view_strip=!self.preferences.camera_view_strip;self.persist_preferences();},
++            Action::SavedGridScroll=>self.start_saved_grid(),
++            Action::SavedStripPage(step)=>self.page_saved_strip(step),
+             Action::ToggleGridSettings => {
+                 self.preferences.grid_expanded = !self.preferences.grid_expanded;
+                 self.persist_preferences();
+@@ -4117,7 +4134,7 @@ impl App {
+         if self.details && !ui::contains(self.report_rect(),self.mouse) {
+             self.report_focused = false;
+         }
+-        if self.swatch_menu_pointer(button) { return; }
++        if self.folder_palette_pointer(button) || self.swatch_menu_pointer(button) { return; }
+         self.camera_effect_pointer_focus();
+         // A second mouse button must not replace or finish the active gesture.
+         if self.drag.is_some() || self.native_picker.is_some() {
+@@ -4191,7 +4208,7 @@ impl App {
+                     }
+                     return;
+                 }
+-                if self.begin_creation_panel_drag(&action) { return; }
++                if self.stack_name_click(&action) || self.begin_creation_panel_drag(&action) { return; }
+                 if self.begin_scene_drag(&action) {
+                     return;
+                 }
+@@ -4415,6 +4432,7 @@ impl App {
+             Some(Drag::RouteScroll {owner,list,start,value,scale}) => {
+                 self.set_route_scroll(owner,list,value+(p[1]-start)*scale);
+             }
++            Some(Drag::SavedGrid{start,value,scale})=>{self.saved_grid_offset=(value+(p[1]-start)*scale).round().clamp(0.,self.saved_grid_max() as f32) as usize;}
+             Some(Drag::CardListScroll {modifiers,start,value,scale}) => {
+                 self.set_card_list_scroll(modifiers,value+(p[1]-start)*scale);
+             }
+@@ -4714,7 +4732,7 @@ impl App {
+                 u.disabled_icon_button([x, 12., 36., 36.], "", icon);
+             }
+         }
+-        let hx = w - 200.;
++        let hx = w - 138.;
+         u.raw_fitted_label(
+             [208., 23., (hx - 224.).max(0.), 18.],
+             &format!(
+@@ -4740,11 +4758,11 @@ impl App {
+             Icon::Sequence,
+         );
+         u.quiet_icon_button(
+-            [hx + 88., 12., 100., 36.],
+-            "Свойства",
++            [hx + 88., 12., 38., 36.],
++            "",
+             Action::ToggleRightPanel,
+             self.preferences.right_panel,
+-            Icon::Settings,
++            Icon::ToolKit,
+         );
+         self.draw_loose_geometry(&mut u);
+         self.draw_mesh_overlay(&mut u);
+@@ -5117,10 +5135,10 @@ impl App {
+                 &self.editor.project,
+                 self.current_profile(),
+                 self.editor.selected,
+-                self.view().orthographic.is_some(),
++                self.view_query_text(), self.view_normals_expanded,
+                 &self.preferences,
+             );
+-            if menu == crate::chrome::Menu::Normals { self.draw_normal_display(&mut u, panel); }
++            if menu == crate::chrome::Menu::View && self.view_normals_expanded && crate::chrome::view_matches(u.language,6,self.view_query_text()) {self.draw_normal_display(&mut u,panel);}
+         }
+         self.draw_node_editor(&mut u);
+         if let Some(dialog) = &self.dialog {
+@@ -5487,11 +5505,13 @@ impl App {
+             u.button([x+20.,y+146.,half,36.],"Отмена",Action::Cancel,false);
+             u.button([x+32.+half,y+146.,half,36.],"Создать сцену",Action::ConfirmNew,true);
+         }
++        self.draw_folder_palette(&mut u);
+         self.tint_default_resets(&mut u);
+         u
+     }
+     fn scroll(&mut self, delta: f32) {
+-        if self.confirm_new || self.swatch_menu_open() {return;}
++        if self.confirm_new || self.swatch_menu_open() || self.procedural.folder_palette.is_some() {return;}
++        if self.saved_view_wheel(delta){return;}
+         if self.details && !self.has_modal() && ui::contains(self.report_rect(), self.mouse) {
+             self.scroll_report((-delta * 3.).round() as isize); self.redraw(); return;
+         }
+@@ -5684,6 +5704,7 @@ impl App {
+             return;
+         }
+         if self.camera_effect_key(&key, ctrl, self.modifiers.alt_key()) { return; }
++        if self.procedural.folder_palette.is_some() { if key==Key::Named(NamedKey::Escape) {self.procedural.folder_palette=None;self.redraw();} return; }
+         if key==Key::Named(NamedKey::Escape) && self.procedural.curve_pick.take().is_some() {self.redraw();return;}
+         if self.input.is_some() {
+             if key == Key::Named(NamedKey::Escape) {
+diff --git a/crates/app/src/camera_controls.rs b/crates/app/src/camera_controls.rs
+index 0c7dd1e..7844fc4 100644
+--- a/crates/app/src/camera_controls.rs
++++ b/crates/app/src/camera_controls.rs
+@@ -164,12 +164,14 @@ impl App {
+     }
+     pub(super) fn camera_object_view(&self) -> Option<View> {
+         let id = self.camera_view?;
+-        let globals = self.editor.evaluated_base().ok()?.global;
+-        let camera = self.editor.project.camera_from_node(id, &globals)?;
++        let camera=if let Some(camera)=self.recalled_view.as_ref(){camera.clone()}else{
++            let globals=self.editor.evaluated_base().ok()?.global;
++            self.editor.project.camera_from_node(id,&globals)?
++        };
+         let viewport = self.viewport().map(|v| v * self.scale);
+         let aspect = self.editor.project.render_settings.output_width as f32
+             / self.editor.project.render_settings.output_height.max(1) as f32;
+-        let frame = frame_rect(viewport, aspect);
++        let frame=self.saved_camera_frame(viewport,aspect,self.scale);
+         let expansion = viewport[3] / frame[3].max(1.);
+         let mut view = view_from_camera(&camera, viewport);
+         view.fov_y = (2. * ((camera.fov_y_radians * 0.5).tan() * expansion).atan())
+@@ -548,7 +550,7 @@ impl App {
+             }
+         }
+         if self.camera_object_view().is_some() {
+-            let frame = frame_rect(vp, aspect);
++            let frame=self.saved_camera_frame(vp,aspect,1.);
+             // Opaque bars make this region the exact output crop. The expanded
+             // projection above preserves the camera lens within the safe frame.
+             for rect in [
+@@ -608,6 +610,7 @@ impl App {
+             for (a, b) in edges {
+                 u.smooth_segment(a, b, 1., palette.accent);
+             }
++            if self.preferences.camera_view_strip {self.draw_saved_strip(u,frame);}
+         }
+         let widget = self.view_widget_rect();
+         let camera_y = widget[1] + widget[3] + 4.;
+@@ -857,29 +860,7 @@ impl App {
+             Action::CameraTool(C::Thirds),
+             lens.thirds,
+         );
+-        u.button(
+-            [x, 1012., width, 30.],
+-            "Сохранить ракурс…",
+-            Action::CameraTool(C::SaveView),
+-            false,
+-        );
+-        self.draw_dropdown_button(
+-            u,
+-            [x, 1052., width, 30.],
+-            crate::ui::DropdownKind::SavedViews,
+-            "Сохранённые ракурсы",
+-        );
+-        if self
+-            .last_saved_view
+-            .is_some_and(|i| i < self.editor.project.saved_views.len())
+-        {
+-            u.button(
+-                [x, 1092., width, 28.],
+-                "Удалить выбранный ракурс",
+-                Action::CameraTool(C::DeleteView),
+-                false,
+-            );
+-        }
++        self.draw_saved_grid(u,x,1012.,width);
+         self.draw_camera_effect_list(u, x, width, lens.effects);
+     }
+ }
+diff --git a/crates/app/src/chrome.rs b/crates/app/src/chrome.rs
+index 1900808..b6fcaa0 100644
+--- a/crates/app/src/chrome.rs
++++ b/crates/app/src/chrome.rs
+@@ -9,7 +9,6 @@ use poseforge_core::{BoneRole, Project, RigProfile};
+ pub enum Menu {
+     Project,
+     View,
+-    Normals,
+     Body,
+ }
+ 
+@@ -23,11 +22,16 @@ pub fn draw_menu(
+     project: &Project,
+     profile: Option<&RigProfile>,
+     selected: Option<u64>,
+-    orthographic: bool,
++    query: &str,
++    normals: bool,
+     prefs: &Preferences,
+ ) -> [f32; 4] {
+     let mut panel = menu_rect(size, viewport, menu, prefs.grid_expanded);
+-    if matches!(menu, Menu::View | Menu::Normals) {
++    if menu==Menu::View {
++        let count=(0..7).filter(|i|view_matches(u.language,*i,query)).count();
++        let grid=prefs.grid_expanded && view_matches(u.language,0,query);
++        panel[3]=50.+count.max(1) as f32*30.+if grid{70.}else{0.}+if normals && view_matches(u.language,6,query){153.}else{0.};
++        panel[1]=panel[1].min((size[1]-panel[3]-10.).max(10.));
+         if let Some(anchor) = u
+             .hits
+             .iter()
+@@ -43,8 +47,7 @@ pub fn draw_menu(
+     popover(u, size, panel);
+     match menu {
+         Menu::Project => project_menu(u, panel, project),
+-        Menu::View => view_menu(u, panel, orthographic, prefs),
+-        Menu::Normals => heading(u, panel, "Нормали"),
++        Menu::View => view_menu(u,panel,query,normals,prefs),
+         Menu::Body => body_menu(u, panel, project, profile, selected),
+     }
+     panel
+@@ -54,12 +57,11 @@ fn menu_rect(size: [f32; 2], viewport: [f32; 4], menu: Menu, grid_expanded: bool
+     let [width, height] = match menu {
+         Menu::Project => [(size[0]-24.).clamp(260., 448.), (size[1]-24.).clamp(274., 388.)],
+         Menu::View => [288., (if grid_expanded { 460_f32 } else { 386. }).min((size[1] - 24.).max(280.))],
+-        Menu::Normals => [288., 267.],
+         Menu::Body => [288., 382.],
+     };
+     let (requested_x, requested_y) = match menu {
+         Menu::Project => (12., 58.),
+-        Menu::View | Menu::Normals => (viewport[0] + viewport[2] - 300., viewport[1] + 156.),
++        Menu::View => (viewport[0] + viewport[2] - 300., viewport[1] + 156.),
+         Menu::Body => {
+             let right = (viewport[0] + viewport[2] - width - 12.).max(viewport[0] + 12.);
+             (f32::min(viewport[0] + 116., right), viewport[1] + 12.)
+@@ -151,38 +153,50 @@ fn project_menu(u: &mut Ui, panel: [f32; 4], project: &Project) {
+     command(u,1,7,"Отчёт последнего импорта",Action::ImportReport,Icon::File);
+ }
+ 
+-fn view_menu(u: &mut Ui, panel: [f32; 4], orthographic: bool, prefs: &Preferences) {
+-    let [x, y, width, height] = panel;
+-    heading(u, panel, "Вид");
+-    let extra = if prefs.grid_expanded { 2 } else { 0 };
+-    let gap = ((height - 53.) / (10 + extra) as f32).min(37.);
+-    let h = (gap - 3.).min(32.);
+-    let row = |i: usize| [x + 12., y + 48. + i as f32 * gap, width - 24., h];
+-    let [rx,ry,rw,rh]=row(0);
+-    u.checkbox([rx,ry,rw*0.58,rh],"Перспектива",Action::Perspective,!orthographic);
+-    u.quiet_button([rx+rw*0.6,ry,rw*0.4,rh],"Сверху",Action::Top,false);
+-    let [gx, gy, gw, gh] = row(1);
+-    u.checkbox([gx, gy, gw-34., gh], "Сетка", Action::ToggleGrid, prefs.grid);
+-    u.disclosure_button([gx+gw-32., gy, 32., gh], Some(Action::ToggleGridSettings), prefs.grid_expanded);
+-    if prefs.grid_expanded {
+-        for (i, (label, value, action, [min, max], step)) in [
+-            ("Размер сетки, м", prefs.grid_settings.size, Action::GridSize, EditorGrid::SIZE_RANGE, 0.01),
+-            ("Шаг сетки, м", prefs.grid_settings.spacing, Action::GridSpacing, EditorGrid::SPACING_RANGE, 0.001),
+-        ].into_iter().enumerate() {
+-            u.number_field(row(2+i), label, f64::from(value), action,
+-                SliderRange::new(f64::from(min), f64::from(max), step).logarithmic());
++const VIEW_WORDS:[&[&str];7]=[
++    &["Сетка","Размер сетки, м","Шаг сетки, м"],&["Скелет"],&["Адаптивное качество"],
++    &["Статистика просмотра"],&["Журнал подвисаний"],&["Отображать задние грани"],
++    &["Нормали","Вершины","Грани","Длина линий, м","Направления в просмотре","Сквозь поверхность","Подобрать длину"]
++];
++pub(super) fn view_matches(lang:crate::localization::Language,i:usize,query:&str)->bool{
++    let q=query.trim().to_lowercase();
++    q.is_empty() || VIEW_WORDS[i].iter().any(|key|key.to_lowercase().contains(&q) || lang.text(key).to_lowercase().contains(&q))
++}
++fn view_menu(u:&mut Ui,panel:[f32;4],query:&str,normals:bool,prefs:&Preferences){
++    let [x,y,w,_]=panel;let p=u.palette(); let (x,w)=(x+10.,w-20.);
++    let search=[x,y+8.,w,30.];u.search_field(search,query,"Поиск в меню вида…",Action::ViewSearch);
++    Icon::Search.draw(u,[x+6.,y+15.,15.,15.],p.muted);
++    let mut row=y+43.;
++    for i in 0..7 {
++        if !view_matches(u.language,i,query){continue;}
++        let r=[x,row,w,27.];row+=30.;
++        let label=VIEW_WORDS[i][0];
++        match i {
++            0=>{
++                u.checkbox([x,r[1],w-34.,27.],label,Action::ToggleGrid,prefs.grid);
++                u.disclosure_button([x+w-31.,r[1],31.,27.],Some(Action::ToggleGridSettings),prefs.grid_expanded);
++                if prefs.grid_expanded{
++                    for (label,value,action,[min,max],step) in [
++                        ("Размер сетки, м",prefs.grid_settings.size,Action::GridSize,EditorGrid::SIZE_RANGE,0.01),
++                        ("Шаг сетки, м",prefs.grid_settings.spacing,Action::GridSpacing,EditorGrid::SPACING_RANGE,0.001)
++                    ]{
++                        u.number_field([x,row,w,33.],label,value.into(),action,SliderRange::new(min.into(),max.into(),step).logarithmic());row+=35.;
++                    }
++                }
++            }
++            1=>u.checkbox(r,label,Action::ToggleSkeleton,prefs.skeleton),
++            2=>u.checkbox(r,label,Action::AdaptivePreview,prefs.adaptive_preview),
++            3=>u.checkbox(r,label,Action::PerformanceOverlay,prefs.performance_overlay),
++            4=>u.button(r,label,Action::PerformanceJournal,false),
++            5=>u.checkbox(r,label,Action::ToggleBackfaces,prefs.show_backfaces),
++            _=>{u.quiet_icon_button(r,label,Action::ViewNormals,normals,Icon::Normals);
++                u.disclosure_button([x+w-28.,r[1],28.,27.],Some(Action::ViewNormals),normals);}
+         }
+     }
+-    u.checkbox(row(2+extra), "Скелет", Action::ToggleSkeleton, prefs.skeleton);
+-    u.checkbox(row(3+extra), "Адаптивное качество", Action::AdaptivePreview, prefs.adaptive_preview);
+-    u.checkbox(row(4+extra), "Статистика просмотра", Action::PerformanceOverlay, prefs.performance_overlay);
+-    u.button(row(5+extra), "Журнал подвисаний", Action::PerformanceJournal, false);
+-    u.checkbox(row(6+extra), "Отображать задние грани", Action::ToggleBackfaces, prefs.show_backfaces);
+-    u.button(row(7+extra), "Сохранить ракурс…", Action::CameraTool(crate::ui::CameraTool::SaveView), false);
+-    u.button(row(8+extra), "Сохранённые ракурсы…", Action::DropdownOpen(crate::ui::DropdownKind::SavedViews), false);
+-    u.icon_button(row(9+extra), "Нормали", Action::ViewNormals, false, Icon::Normals);
++    if row==y+43.{u.fitted_label([x,row,w,22.],"Ничего не найдено",12.,p.muted);}
+ }
+ 
++
+ fn body_menu(
+     u: &mut Ui,
+     panel: [f32; 4],
+@@ -306,7 +320,7 @@ mod tests {
+             project,
+             profile,
+             Some(5),
+-            false,
++            "",false,
+             &Preferences { grid: true, skeleton: true, ..Default::default() },
+         );
+         ui
+@@ -326,7 +340,7 @@ mod tests {
+             &Project::default(),
+             None,
+             None,
+-            false,
++            "",false,
+             &Preferences { grid: true, skeleton: true, ..Default::default() },
+         );
+         assert_eq!(ui.hit([950., 620.]), Some(Action::DismissMenu));
+@@ -367,7 +381,7 @@ mod tests {
+                         &project,
+                         Some(&profile),
+                         Some(5),
+-                        false,
++                        "",false,
+                         &Preferences { grid: true, skeleton: true, ..Default::default() },
+                     );
+                     for hit in &ui.hits {
+@@ -445,19 +459,19 @@ mod tests {
+             &Project::default(),
+             None,
+             Some(999),
+-            true,
++            "",false,
+             &Preferences { grid: false, skeleton: false, ..Default::default() },
+         );
+         assert!(!ui
+             .hits
+             .iter()
+             .any(|hit| hit.action == Action::FrameSelected));
+-        for removed in [Action::Front,Action::Side] {
++        for removed in [Action::Front,Action::Side,Action::Top,Action::Perspective,Action::CameraTool(crate::ui::CameraTool::SaveView)] {
+             assert!(ui.hits.iter().all(|hit|hit.action!=removed));
+         }
+         for action in [
+-            Action::Top,
+-            Action::Perspective,
++            Action::ViewSearch,
++            Action::ViewNormals,
+             Action::ToggleGrid,
+             Action::ToggleSkeleton,
+         ] {
+diff --git a/crates/app/src/controls.rs b/crates/app/src/controls.rs
+index 11da9f8..a981cd8 100644
+--- a/crates/app/src/controls.rs
++++ b/crates/app/src/controls.rs
+@@ -141,7 +141,7 @@ impl App {
+         }
+         let creates = matches!(
+             input.purpose,
+-            Action::NewModifierFolder(..) | Action::CreateClip
++            Action::CameraTool(ui::CameraTool::SaveView) | Action::CreateClip
+                 | Action::DuplicateClip
+                 | Action::SavePose
+                 | Action::Author(crate::ui::AuthorAction::ExtendJoint)
+@@ -174,7 +174,7 @@ impl App {
+                 && !i.changed()
+                 && matches!(
+                     i.purpose,
+-                    Action::NewModifierFolder(..) | Action::CreateClip
++                    Action::CameraTool(ui::CameraTool::SaveView) | Action::CreateClip
+                         | Action::DuplicateClip
+                         | Action::SavePose
+                         | Action::Author(crate::ui::AuthorAction::ExtendJoint)
+@@ -267,13 +267,14 @@ impl App {
+         if let Action::MaterialMask(owner,ui::MaskEdit::Field(field))=action {
+             return self.set_material_mask_number(owner,field,surfaces::number(value,0.,1.)?);
+         }
+-        if matches!(action, Action::CameraEffectSearch | Action::ModifierSearch | Action::MaterialListSearch | Action::CurvePointSearch(_)) {
++        if matches!(action, Action::ViewSearch | Action::CameraEffectSearch | Action::ModifierSearch | Action::MaterialListSearch | Action::CurvePointSearch(_)) {
+             if value.chars().count()>128 || value.chars().any(char::is_control) {return Err("Поиск: до 128 символов".into());}
+             if let Action::CurvePointSearch(owner) = action {
+                 if self.selected_curve().is_some_and(|(id,_)| id==owner) {
+                     self.curves.point_query=Some((owner,value.to_owned())); self.curves.point_scroll=None;
+                 }
+             }
++            else if action==Action::ViewSearch {self.view_query=value.into();}
+             else if action==Action::MaterialListSearch {self.surface.material_list_query=value.into();self.surface.material_offset=0;}
+             else if action==Action::ModifierSearch {
+                 if let Some((id,_))=self.curve_stack_context() {self.curves.modifier_query=Some((id,value.into()));}
+@@ -284,6 +285,7 @@ impl App {
+             return Ok(());
+         }
+         if self.bone_size_confirm(&action, value)? { return Ok(()); }
++        if let Action::RenameStack(o,c,id,folder)=action { return self.rename_stack(o,c,id,folder,value); }
+         if let Action::NewModifierFolder(owner,curve) = action {
+             return self.write_stack_folder(owner,curve,None,Some(value.trim()));
+         }
+diff --git a/crates/app/src/curve_tools.rs b/crates/app/src/curve_tools.rs
+index 1a29b10..75b122c 100644
+--- a/crates/app/src/curve_tools.rs
++++ b/crates/app/src/curve_tools.rs
+@@ -32,7 +32,7 @@ impl App {
+     }
+ 
+     pub(super) fn curve_modifier_matches(&self, row: &CurveModifier, q: &str) -> bool {
+-        q.is_empty() || self.preferences.language.text(row.kind.label()).to_lowercase().contains(q)
++        q.is_empty() || row.label().to_lowercase().contains(q) || self.preferences.language.stack_name(row.label(),row.kind.label()).to_lowercase().contains(q)
+     }
+ 
+     pub(super) fn reveal_curve_modifier(&mut self, owner: u64, id: u64) {
+@@ -164,10 +164,11 @@ impl App {
+         let m=&mut c.modifiers[index];
+         let mut copied = None;
+         match a {
+-            C::ModifierReset(..)=>*m=CurveModifier {folder:m.folder,enabled:m.enabled,..CurveModifier::new(id,m.kind)},
++            C::ModifierReset(..)=>*m=CurveModifier {folder:m.folder,name:m.name.clone(),enabled:m.enabled,..CurveModifier::new(id,m.kind)},
+             C::ModifierCopy(..)=>{
+                 let mut copy=m.clone();
+-                match c.add_curve_modifier(copy.kind) {Ok(new)=>{copy.id=new;c.modifiers.pop();c.modifiers.insert(index+1,copy);copied=Some(new);},Err(e)=>{self.status=e.to_string();return true;}}
++                let name=poseforge_core::modifier_tree::numbered_name(copy.label(),c.modifiers.iter().map(|m|m.label()));
++                match c.add_curve_modifier(copy.kind) {Ok(new)=>{copy.id=new;copy.name=name;c.modifiers.pop();c.modifiers.insert(index+1,copy);copied=Some(new);},Err(e)=>{self.status=e.to_string();return true;}}
+             }
+             C::ModifierApply(..)=>match c.apply_curve_modifier(id){Ok(curve)=>c=curve,Err(e)=>{self.status=e.to_string();return true;}},
+             _=>return true,
+@@ -194,7 +195,9 @@ impl App {
+     }
+     pub(super) fn draw_curve_stack(&self,u:&mut Ui,x:f32,mut y:f32,w:f32,id:u64,c:&CurveData) {
+         let enabled=self.modifier_editable(id);let p=u.palette();
+-        if enabled && c.modifiers.len()<16 {u.quiet_button([x,y,w,26.],"+ Добавить модификатор",Action::DropdownOpen(DropdownKind::CurveModifierAdd(id)),false);}
++        let empty=c.modifiers.is_empty() && c.modifier_folders.is_empty();
++        if empty && enabled {u.quiet_icon_button([x+w-29.,y,29.,26.],"",Action::NewModifierFolder(id,true),false,Icon::FolderAdd);}
++        if enabled && c.modifiers.len()<16 {u.quiet_button([x,y,if empty {w-34.}else{w},26.],"+ Добавить модификатор",Action::DropdownOpen(DropdownKind::CurveModifierAdd(id)),false);}
+         else {u.disabled_button([x,y,w,26.],"+ Добавить модификатор");}
+         if c.modifiers.is_empty() && c.modifier_folders.is_empty() { return; }
+         let top=y+32.;
+@@ -235,12 +238,10 @@ impl App {
+             if enabled {u.hits.push(ui::Hit{rect:[x,y,15.,27.],action:Action::Curve(C::ModifierGrip(id,m.id))});}
+             u.disclosure_button([x+14.,y+2.,16.,24.],Some(Action::Curve(C::ModifierExpand(id,m.id))),open);
+             modifier_icon(m.kind).draw(u,[x+32.,y+6.,16.,16.],p.muted);
+-            let title=if w>=310. {m.kind.label()} else {match m.kind {
+-                K::Wave=>"Волна",K::Smooth=>"Сглаживание",K::Resample=>"Число точек",K::Reverse=>"Направление", K::Mesh=>"Меш", _=>m.kind.label(),
+-            }};
++            let title=u.language.stack_name(m.label(),m.kind.label());
+             let side=(w*0.075).clamp(15.,20.);
+             let left=x+w-5.*side;
+-            u.fitted_label([x+51.,y+6.,(left-x-53.).max(1.),17.],title,12.,if m.enabled {p.text} else {p.muted});
++            self.stack_title(u,[x+49.,y+2.,(left-x-50.).max(1.),24.],id,true,m.id,false,&title,if m.enabled {p.text} else {p.muted});
+             if enabled {
+                 u.eye_button([left,y+2.,side,23.],Action::Curve(C::ModifierToggle(id,m.id)),m.enabled);
+                 for (j,a,icon) in [(1,C::ModifierApply(id,m.id),Icon::Check),(2,C::ModifierCopy(id,m.id),Icon::Copy),(3,C::ModifierReset(id,m.id),Icon::Reset)] {
 diff --git a/crates/app/src/dropdown.rs b/crates/app/src/dropdown.rs
 index 7d78546..185947d 100644
 --- a/crates/app/src/dropdown.rs
@@ -60,20 +597,353 @@ index 7d78546..185947d 100644
              DropdownKind::ScatterObject(n,id)=>match &dropdown.target {Target::SurfaceRow{sources,..} if index<=sources.len()=>{
                  Some(Action::Modifier(crate::ui::ModifierAction::Scatter(n,id,poseforge_core::ScatterSource::Object(index.checked_sub(1).and_then(|i|sources.get(i)).copied()))))
              },_=>None},
+diff --git a/crates/app/src/folder_palette.rs b/crates/app/src/folder_palette.rs
+new file mode 100644
+index 0000000..b324086
+--- /dev/null
++++ b/crates/app/src/folder_palette.rs
+@@ -0,0 +1,120 @@
++use super::*;
++use poseforge_core::modifier_tree::FolderAppearance;
++
++const COLORS: [[u8;3];10]=[
++    [228,67,81],[240,132,59],[235,190,67],[137,197,97],[69,185,156],
++    [75,180,216],[90,134,226],[157,118,221],[213,110,176],[163,169,182]
++];
++
++pub(super) fn folder_rgb(rgb:[u8;3])->[f32;4] {
++    [rgb[0] as f32/255.,rgb[1] as f32/255.,rgb[2] as f32/255.,1.]
++}
++
++impl App {
++    pub(super) fn create_stack_folder(&mut self,owner:u64,curve:bool) {
++        let Some(registry)=super::modifier_folders::folders(&self.editor.project,owner,curve) else{return;};
++        let base=self.preferences.language.text("Папка");
++        let name=(1..).map(|i|format!("{base} {i}")).find(|n|!registry.values().any(|v|v==n)).unwrap();
++        if let Err(e)=self.write_stack_folder(owner,curve,None,Some(&name)) { self.status=e; }
++    }
++
++    pub(super) fn folder_appearance(&self,o:u64,curve:bool)->Option<&FolderAppearance> {
++        let n=self.editor.project.node(o)?;
++        if curve {Some(&n.curve.as_ref()?.folder_appearance)} else {Some(&n.folder_appearance)}
++    }
++
++    pub(super) fn folder_look(&mut self,o:u64,curve:bool,id:u64,color:Option<u8>) {
++        if !self.stack_context(o,curve) || super::modifier_folders::folders(&self.editor.project,o,curve).is_none_or(|f|!f.contains_key(&id)) {return;}
++        let change=|look:&mut FolderAppearance| match color {
++            None=>{if !look.hidden.remove(&id){look.hidden.insert(id);}},
++            Some(i)=>{if let Some(rgb)=COLORS.get(i as usize){look.colors.insert(id,*rgb);}else{look.colors.remove(&id);}}
++        };
++        if curve && color.is_none() {
++            let mut data=self.editor.project.node(o).unwrap().curve.clone().unwrap();
++            change(&mut data.folder_appearance); self.save_curve_stack(o,data);
++        } else {
++            let r=self.editor.transact(if color.is_some(){"Цвет папки"}else{"Видимость папки модификаторов"},|p|{
++                let n=p.node_mut(o).unwrap();
++                change(if curve{&mut n.curve.as_mut().unwrap().folder_appearance}else{&mut n.folder_appearance});
++            });
++            if self.result(r).is_some(){if color.is_none(){self.invalidate_geometry();}self.update_dirty();}
++        }
++        self.redraw();
++    }
++
++    fn stack_name(&self,o:u64,c:bool,id:u64,folder:bool)->Option<&str> {
++        let n=self.editor.project.node(o)?;
++        if folder {return super::modifier_folders::folders(&self.editor.project,o,c)?.get(&id).map(String::as_str);}
++        if c {n.curve.as_ref()?.modifiers.iter().find(|m|m.id==id).map(|m|m.label())}
++        else {n.modifiers.iter().find(|m|m.id==id).map(|m|m.name.as_str())}
++    }
++
++    pub(super) fn stack_name_click(&mut self,action:&Action)->bool {
++        let (o,c,id,folder)=match *action {
++            Action::StackFolderRow(o,c,id)=>(o,c,id,true),
++            Action::Modifier(ui::ModifierAction::Select(o,id))=>(o,false,id,false),
++            Action::SceneCurveModifier(o,id)|Action::Curve(ui::CurveAction::ModifierRow(o,id))=>(o,true,id,false),
++            _=>{self.procedural.name_click=None;return false;}
++        };
++        let now=std::time::Instant::now();
++        let same=self.procedural.name_click.take().is_some_and(|(previous,point,time)|
++            previous==*action && now.saturating_duration_since(time).as_millis()<=420
++            && (point[0]-self.mouse[0]).hypot(point[1]-self.mouse[1])<=5.);
++        if same && self.modifier_editable(o) && self.resolve_input(){
++            if let Some(name)=self.stack_name(o,c,id,folder).map(str::to_owned) {
++                self.input(Action::RenameStack(o,c,id,folder),name); self.redraw(); return true;
++            }
++        }
++        self.procedural.name_click=Some((action.clone(),self.mouse,now));false
++    }
++
++    pub(super) fn rename_stack(&mut self,o:u64,c:bool,id:u64,folder:bool,name:&str)->Result<(),String> {
++        let name=name.trim();
++        if !self.modifier_editable(o) || self.stack_name(o,c,id,folder).is_none(){return Err("Модификатор недоступен".into());}
++        if name.is_empty() || name.chars().count()>80 || name.chars().any(char::is_control){return Err("Название должно содержать от 1 до 80 символов".into());}
++        if folder && super::modifier_folders::folders(&self.editor.project,o,c).unwrap().iter().any(|(i,s)|*i!=id && s==name) {return Err("Папка с таким названием уже есть".into());}
++        self.editor.transact("Переименовать",|p|{
++            let n=p.node_mut(o).unwrap();
++            if folder {let names=if c{&mut n.curve.as_mut().unwrap().modifier_folders}else{&mut n.modifier_folders};names.insert(id,name.into());}
++            else if c {n.curve.as_mut().unwrap().modifiers.iter_mut().find(|m|m.id==id).unwrap().name=name.into();}
++            else {n.modifiers.iter_mut().find(|m|m.id==id).unwrap().name=name.into();}
++        }).map_err(|e|e.to_string())?;
++        self.update_dirty();Ok(())
++    }
++
++    pub(super) fn stack_title(&self,u:&mut Ui,r:[f32;4],o:u64,c:bool,id:u64,folder:bool,label:&str,color:[f32;4]) {
++        let purpose=Action::RenameStack(o,c,id,folder);
++        if let Some(edit)=self.input.as_ref().filter(|e|e.purpose==purpose){u.field(r,&edit.value,purpose);}
++        else {u.raw_fitted_label([r[0],r[1]+4.,r[2],r[3]-4.],label,12.,color);}
++    }
++
++    fn folder_color_center(&self,point:[f32;2])->[f32;2]{
++        [point[0].clamp(74.,(self.width-74.).max(74.)),point[1].clamp(74.,(self.height-74.).max(74.))]
++    }
++
++    pub(super) fn draw_folder_palette(&self,u:&mut Ui){
++        let Some((o,c,id,point))=self.procedural.folder_palette else{return;};
++        let center=self.folder_color_center(point);let [x,y]=center;let p=u.palette();
++        u.hits.clear(); u.rounded_rect([x-70.,y-70.,140.,140.],p.border,70.);
++        u.rounded_rect([x-68.,y-68.,136.,136.],p.elevated,68.);
++        let selected=self.folder_appearance(o,c).and_then(|f|f.colors.get(&id));
++        for (i,color) in COLORS.iter().enumerate(){
++            let angle=std::f32::consts::TAU*i as f32/COLORS.len() as f32-std::f32::consts::FRAC_PI_2;
++            let (sin,cos)=angle.sin_cos(); let sx=x+47.*cos;let sy=y+47.*sin;
++            if selected==Some(color){u.rounded_rect([sx-13.,sy-13.,26.,26.],p.text,13.);}
++            let r=[sx-10.,sy-10.,20.,20.];u.rounded_rect(r,folder_rgb(*color),10.);
++            u.hits.push(ui::Hit{rect:[sx-13.,sy-13.,26.,26.],action:Action::FolderColor(i as u8)});
++        }
++        let r=[x-15.,y-15.,30.,30.];u.rounded_rect(r,p.panel,15.);
++        Icon::Reset.draw(u,[x-9.,y-9.,18.,18.],p.text);
++        u.hits.push(ui::Hit{rect:r,action:Action::FolderColor(255)});
++    }
++
++    pub(super) fn folder_palette_pointer(&mut self,button:MouseButton)->bool{
++        if self.procedural.folder_palette.is_none(){return false;}
++        if let Some(Action::FolderColor(i))=self.ui.hit(self.mouse).filter(|_|button==MouseButton::Left){
++            self.action(Action::FolderColor(i));
++        }else{self.procedural.folder_palette=None;}
++        self.redraw();true
++    }
++}
 diff --git a/crates/app/src/icons.rs b/crates/app/src/icons.rs
-index 5deb71b..934f436 100644
+index 5deb71b..db09208 100644
 --- a/crates/app/src/icons.rs
 +++ b/crates/app/src/icons.rs
-@@ -167,6 +167,7 @@ impl Icon {
+@@ -42,6 +42,7 @@ pub enum Icon {
+     File,
+     Folder,
+     FolderAdd,
++    ToolKit,
+     Blossom, ChainLinks, LiquidFilm, Scatter, Taper, SnapTarget, Web, Bend, Wave,
+     Morph, MaterialMask, RigFolder, MaterialGroup, Rename, DragDots, SnapArrow, SnapAuto, SnapMidpoint, SnapFaceCenter, SnapObjectCenter, SnapPivot,
+     Import,
+@@ -167,6 +168,7 @@ impl Icon {
          match kind {
              Mirror => Self::Mirror, Array => Self::ModelArray, Subdivision => Self::Subdivide,
              Solidify => Self::Thickness, Bevel => Self::Bevel,
-+            ShapeBlend=>Self::Scale, MeshBridge=>Self::ChainLinks,
++            ShapeBlend=>Self::Morph, MeshBridge=>Self::Bridge,
              Web=>Self::Web, Bend=>Self::Bend, Wave=>Self::Wave,
              Twist=>Self::Twist,Taper=>Self::Taper,Flowers => Self::Scatter, Chains => Self::ChainLinks, Symbiote => Self::LiquidFilm,
          }
+@@ -1001,6 +1003,12 @@ impl Icon {
+                 geometry.path(&[[4., 21.], [20., 21.]]);
+                 geometry.path(&[[12., 14.], [12., 18.], [9., 16.]]);
+             }
++            Self::ToolKit => {
++                geometry.closed(&[[3.,3.],[6.,4.],[7.,7.],[5.5,8.5],[3.,6.]]);
++                geometry.path(&[[6.,7.],[11.,12.]]);
++                geometry.closed(&[[13.,14.],[15.,12.],[21.,18.],[18.,21.]]);
++                geometry.closed(&[[20.,3.],[17.,6.],[18.,8.],[20.,8.],[22.,6.],[22.,9.],[20.,12.],[16.,12.],[7.,21.],[4.,21.],[3.,18.],[13.,9.],[13.,6.],[16.,3.]]);
++            }
+             Self::Settings => {
+                 let points: Vec<_> = (0..24)
+                     .map(|i| {
+diff --git a/crates/app/src/lens_controls.rs b/crates/app/src/lens_controls.rs
+index cfb8875..98a9df3 100644
+--- a/crates/app/src/lens_controls.rs
++++ b/crates/app/src/lens_controls.rs
+@@ -5,6 +5,10 @@ use poseforge_core::{Camera, SavedView};
+ 
+ impl App {
+     pub(super) fn camera_snapshot(&self) -> Camera {
++        if let Some(camera)=self.camera_view.and_then(|id|self.recalled_view.clone().or_else(||{
++            let globals=self.editor.evaluated_base().ok()?.global;
++            self.editor.project.camera_from_node(id,&globals)
++        })){return camera;}
+         let view = self.view();
+         Camera {
+             eye: view.eye,
+@@ -23,21 +27,28 @@ impl App {
+         match action {
+             C::ExpandEffect(_) | C::AddEffect(_) | C::DuplicateEffect(_) | C::SelectEffect(_) | C::ToggleEffect(_) | C::RemoveEffect(_) | C::MoveEffect(..) => unreachable!(),
+             C::SaveView => {
++                if self.camera_view.is_none(){self.status="Сохранение ракурса доступно в режиме камеры".into();return;}
+                 if self.editor.project.saved_views.len() >= 64 {
+                     self.status = "В проекте уже 64 ракурса.".into();
+                     return;
+                 }
+                 self.input(
+                     Action::CameraTool(action),
+-                    format!("Вид {}", self.editor.project.saved_views.len() + 1),
++                    (1..).map(|i|format!("{} {}",self.preferences.language.text("Вид"),i)).find(|n|!self.editor.project.saved_views.iter().any(|v|&v.name==n)).unwrap(),
+                 );
+             }
+             C::RecallView(index) => {
+-                if let Some(view) = self.editor.project.saved_views.get(index) {
+-                    self.free_view_fov = Some(view.camera.fov_y_radians);
++                if let Some(view) = self.editor.project.saved_views.get(index).cloned() {
++                    let valid=|id:&u64|self.editor.project.node(*id).is_some_and(|n|n.camera.is_some());
++                    let camera=view.source_camera.filter(valid).or(self.camera_view.filter(valid))
++                        .or(self.selected_camera_id()).or(self.editor.project.active_camera.filter(valid))
++                        .or_else(||self.editor.project.nodes.iter().find(|n|n.camera.is_some()).map(|n|n.id));
++                    if camera.is_none(){self.camera_action(Action::CameraView);}
++                    self.camera_view=camera.or(self.camera_view);
++                    if self.camera_view.is_none(){return;}
+                     self.recalled_view = Some(view.camera.clone());
+                     self.last_saved_view = Some(index);
+-                    self.camera_view = None;
++                    self.reveal_saved_view(index);
+                     self.editor.playing = false;
+                     self.tool = Tool::Orbit;
+                     self.performance.changed();
+@@ -96,6 +107,7 @@ impl App {
+         if *action != Action::CameraTool(C::SaveView) {
+             return Ok(false);
+         }
++        let Some(source_camera)=self.camera_view.filter(|id|self.editor.project.node(*id).is_some_and(|n|n.camera.is_some())) else{return Err("Сохранение ракурса доступно в режиме камеры".into());};
+         let name = name.trim();
+         if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+             return Err("Название: от 1 до 64 символов без управляющих знаков.".into());
+@@ -117,12 +129,14 @@ impl App {
+         self.editor
+             .transact("Сохранить ракурс", |p| {
+                 p.saved_views.push(SavedView {
++                    source_camera:Some(source_camera),
+                     name: name.into(),
+                     camera,
+                 })
+             })
+             .map_err(|e| e.to_string())?;
+         self.last_saved_view = Some(self.editor.project.saved_views.len() - 1);
++        self.reveal_saved_view(self.editor.project.saved_views.len()-1);
+         self.update_dirty();
+         Ok(true)
+     }
+diff --git a/crates/app/src/locale/messages.rs b/crates/app/src/locale/messages.rs
+index 255defb..ed66060 100644
+--- a/crates/app/src/locale/messages.rs
++++ b/crates/app/src/locale/messages.rs
+@@ -137,11 +137,15 @@ pub(super) fn translate(language: Language, text: &str, depth: usize) -> Cow<'_,
+ 
+ impl Language {
+     pub fn modifier_name<'a>(self, m: &'a poseforge_core::MeshModifier) -> Cow<'a, str> {
+-        if m.name == m.settings.kind().label() {
+-            self.text(&m.name)
+-        } else {
+-            Cow::Borrowed(&m.name)
++        self.stack_name(&m.name,m.settings.kind().label())
++    }
++
++    pub fn stack_name<'a>(self, name: &'a str, base: &str) -> Cow<'a,str> {
++        if name == base { return self.text(name); }
++        if let Some(number) = name.strip_prefix(base).and_then(|suffix|suffix.strip_prefix(' ')) {
++            if number.parse::<u32>().is_ok() { return Cow::Owned(format!("{} {}",self.text(base),number)); }
+         }
++        Cow::Borrowed(name)
+     }
+ }
+ 
+diff --git a/crates/app/src/mesh_tools_controls.rs b/crates/app/src/mesh_tools_controls.rs
+index 68108d1..4bed111 100644
+--- a/crates/app/src/mesh_tools_controls.rs
++++ b/crates/app/src/mesh_tools_controls.rs
+@@ -415,45 +415,49 @@ impl App {
+         );
+ 
+     }
++    pub(super) fn view_query_text(&self)->&str {
++        self.input.as_ref().filter(|e|e.purpose==Action::ViewSearch).map_or(self.view_query.as_str(),|e|e.value.as_str())
++    }
+     pub(super) fn draw_normal_display(&self, u: &mut Ui, panel: [f32; 4]) {
+-        let [left, y, width, _] = panel;
++        let [left, top, width, height] = panel;
++        let y=top+height-157.;
+         let x = left + 12.;
+         let w = width - 24.;
+         let half = (w - 8.) * 0.5;
+         u.checkbox(
+-            [x, y + 48., w, 28.],
++            [x, y + 1., w, 25.],
+             "Направления в просмотре",
+             Action::Normal(N::Show),
+             self.mesh_tools.show,
+         );
+         for (i, label) in ["Вершины", "Грани"].iter().enumerate() {
+             u.quiet_button(
+-                [x + i as f32 * (half + 8.), y + 83., half, 30.],
++                [x + i as f32 * (half + 8.), y + 28., half, 25.],
+                 label,
+                 Action::Normal(N::Display(i as u8)),
+                 self.mesh_tools.display == i as u8,
+             );
+         }
+         u.number_field(
+-            [x, y + 119., w, 44.],
++            [x, y + 55., w, 38.],
+             "Длина линий, м",
+             self.mesh_tools.length as f64,
+             Action::Normal(N::Field(1)),
+             SliderRange::new(0.001, self.mesh_tools.length.max(1.) as f64, 0.01),
+         );
+         u.quiet_button(
+-            [x, y + 171., w, 28.],
++            [x, y + 96., w, 25.],
+             "Подобрать длину",
+             Action::Normal(N::AutoLength),
+             false,
+         );
+         u.checkbox(
+-            [x, y + 207., w, 28.],
++            [x, y + 123., w, 25.],
+             "Сквозь поверхность",
+             Action::Normal(N::XRay),
+             self.mesh_tools.xray,
+         );
+-        u.quiet_button([x, y + 239., w, 23.], "Вид", Action::ToggleViewMenu, false);
++
+     }
+     pub(super) fn draw_deform_amount(
+         &self,
+@@ -528,7 +532,7 @@ impl App {
+         }
+     }
+     pub(super) fn draw_normal_directions(&self, u: &mut Ui) {
+-        let view_menu = matches!(self.menu, Some(crate::chrome::Menu::View | crate::chrome::Menu::Normals));
++        let view_menu = matches!(self.menu, Some(crate::chrome::Menu::View));
+         if !self.mesh_tools.show || (self.has_modal() && !view_menu) { return; }
+         let Some(id) = self.editor.selected else { return; };
+         if !self.editor.project.node_visible(id, false) || !self.in_isolation(id) { return; }
+@@ -682,7 +686,7 @@ mod tests {
+         }
+         let history = a.editor.undo_len();
+         a.action(Action::Normal(N::Show));
+-        assert_eq!(a.menu, Some(crate::chrome::Menu::Normals));
++        assert_eq!(a.menu, Some(crate::chrome::Menu::View));
+         assert!(a.mesh_tools.show);
+         a.set_properties_tab(0);
+         a.preferences.right_panel = false;
+diff --git a/crates/app/src/modeling_palette.rs b/crates/app/src/modeling_palette.rs
+index 44ac924..8d6e55b 100644
+--- a/crates/app/src/modeling_palette.rs
++++ b/crates/app/src/modeling_palette.rs
+@@ -296,6 +296,7 @@ impl App {
+         }) + self.tool_merge_height() + if self.authoring.modeling_tool == Some(M::Array) { super::modeling_live::array::CONTROLS_HEIGHT } else { 0. }
+     }
+     pub(super) fn object_tools_start(&self) -> Option<f32> {
++        if self.authoring.editing.is_none() { return None; }
+         if self.surface.tab != 0 || self.active_light_index().is_some() { return None; }
+         if let Some(id) = self.editor.selected {
+             let node = self.editor.project.node(id)?;
 diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_controls.rs
-index 701f4d6..58f43f4 100644
+index 701f4d6..4b5353e 100644
 --- a/crates/app/src/modifier_controls.rs
 +++ b/crates/app/src/modifier_controls.rs
 @@ -20,6 +20,8 @@ fn surface_parameter(effect: poseforge_core::SpecialEffect, field: u8) -> Option
@@ -101,7 +971,16 @@ index 701f4d6..58f43f4 100644
          S::Array{..} => 34. + 4. * 32.,
          S::RadialArray{..} => 34. + 30. + 32. + 3. * 32.,
          S::CurveArray{follow,..} => 34. + 34. + 32. + if follow {4.} else {3.} * 32.,
-@@ -507,7 +511,7 @@ impl App {
+@@ -98,6 +102,8 @@ impl Drop for Worker {
+ pub(super) struct State {
+     pub selected: Option<(u64, u64)>,
+     pub(super) collapsed_folders: BTreeSet<(u64,bool,u64)>,
++    pub(super) folder_palette: Option<(u64,bool,u64,[f32;2])>,
++    pub(super) name_click: Option<(Action,[f32;2],std::time::Instant)>,
+     pub(super) folder_view: Option<(u64, bool, u64)>,
+     marked: BTreeSet<(u64,u64)>,
+     anchor: Option<(u64,u64)>,
+@@ -507,7 +513,7 @@ impl App {
          }
          let owner = match action {
              M::Add(_) => self.modifier_context_owner(),
@@ -110,7 +989,7 @@ index 701f4d6..58f43f4 100644
              | M::Remove(n, _)
              | M::Field(n, _, _)
              | M::Axis(n, _, _)
-@@ -615,7 +619,7 @@ impl App {
+@@ -615,7 +621,7 @@ impl App {
              }
              _ => {
                  let id = match action {
@@ -119,7 +998,7 @@ index 701f4d6..58f43f4 100644
                      | M::Field(_, id, _)
                      | M::Axis(_, id, _)
                      | M::OriginMode(_,id,_) | M::Wrap(_,id,_) | M::Scatter(_,id,_) | M::ArrayRegion(_,id,_) | M::Bloom(_,id) | M::Orientation(_,id,_)
-@@ -663,6 +667,7 @@ impl App {
+@@ -663,6 +669,7 @@ impl App {
                      M::Wrap(_,_,profile)=>match &mut modifier.settings {
                          S::Surface(e) if e.kind==poseforge_core::SpecialKind::Chains=>e.wrap=profile,_=>return,
                      },
@@ -127,7 +1006,7 @@ index 701f4d6..58f43f4 100644
                      M::Scatter(_,_,source)=>match &mut modifier.settings {
                          S::Surface(e) if e.kind==poseforge_core::SpecialKind::Flowers=>e.scatter=source,_=>return,
                      },
-@@ -824,6 +829,9 @@ impl App {
+@@ -824,6 +831,9 @@ impl App {
                  let (_, _, min, max, _) = effect.parameter(p);
                  effect.set(p, number(min,max)?).map_err(|e|e.to_string())?;
              }
@@ -137,7 +1016,32 @@ index 701f4d6..58f43f4 100644
              S::Bend{offset,..} if field==1=>*offset=number(-10000.,10000.)?,
              S::Wave{amplitude,..} if field==1=>*amplitude=number(-10000.,10000.)?,
              S::Wave{cycles,..} if field==2=>*cycles=number(0.25,12.)?,
-@@ -1134,6 +1142,14 @@ impl App {
+@@ -1026,11 +1036,14 @@ impl App {
+         };
+         button(
+             u,
+-            [x, y, w, 30.],
++            [x, y, if node.modifiers.is_empty() && node.modifier_folders.is_empty() {w-34.} else {w}, 30.],
+             "+ Добавить модификатор",
+             Action::DropdownOpen(if self.editor.project.modifier_supported(node.id) {DropdownKind::ModifierAdd} else {DropdownKind::SurfaceModifierAdd}),
+             false,
+         );
++        if enabled && node.modifiers.is_empty() && node.modifier_folders.is_empty() {
++            u.quiet_icon_button([x+w-30.,y,30.,30.],"",Action::NewModifierFolder(node.id,false),false,Icon::FolderAdd);
++        }
+         y += 40.;
+         if !self.editor.project.modifier_supported(node.id) && node.modifiers.is_empty() && node.modifier_folders.is_empty() {
+             u.fitted_label(
+@@ -1085,7 +1098,7 @@ impl App {
+             let icons_left=left+width-5.*side-3.;
+             let grip_left=left;
+             u.hits[header_hit].rect=[left+42.,y+2.,(icons_left-left-42.).max(1.),26.];
+-            u.raw_fitted_label([left+64.,y+7.,(icons_left-left-65.).max(1.),18.],&u.language.modifier_name(modifier),12.,color);
++            self.stack_title(u,[left+62.,y+3.,(icons_left-left-63.).max(1.),24.],node.id,false,id,false,&u.language.modifier_name(modifier),color);
+             if enabled {
+                 u.quiet_icon_button([grip_left,y+2.,18.,26.],"",Action::Modifier(M::Select(node.id,id)),false,Icon::DragDots);
+                 for (index,(action,icon)) in [(M::ApplyRow(node.id,id),Icon::Check),(M::Duplicate(node.id,id),Icon::Copy),
+@@ -1134,6 +1147,14 @@ impl App {
                  y+=32.;
              }
              let fields: Vec<(&str, u8)> = match modifier.settings {
@@ -152,17 +1056,248 @@ index 701f4d6..58f43f4 100644
                  S::Surface(effect) => {
                      use poseforge_core::{WrapProfile as W,ScatterSource as G,SpecialKind as E};
                      if modifier.supports_mask() {
-@@ -1336,7 +1352,7 @@ impl App {
+@@ -1335,12 +1356,13 @@ impl App {
+             "Исходная геометрия сохранена"
          };
          u.fitted_label([x, y, w, 18.], status, 10., p.muted);
-         y += 22.;
+-        y += 22.;
 -        button(u, [x, y, w, 28.], "Применить весь стек к мешу", Action::Modifier(M::Apply(node.id)), false);
 +
      }
  }
  fn field_value(m: &MeshModifier, field: u8) -> String {
+     let value = match m.settings {
++        S::ShapeBlend{factor,..}=>factor*100.,
++        S::MeshBridge{radius,sides,..}=>if field==1 {radius}else{return sides.to_string()},
+         S::Surface(effect) => return surface_parameter(effect,field).map_or_else(String::new,|(_,v,_)|ui::number_caption(v)),
+         S::Bend{offset,..}=>offset,
+         S::Wave{amplitude,cycles,phase_deg,..}=>match field { 1 => amplitude, 2 => cycles, 3 => phase_deg, _ => return String::new() },
+diff --git a/crates/app/src/modifier_folders.rs b/crates/app/src/modifier_folders.rs
+index c609dc0..8cf54ae 100644
+--- a/crates/app/src/modifier_folders.rs
++++ b/crates/app/src/modifier_folders.rs
+@@ -24,10 +24,7 @@ impl App {
+         if !self.stack_context(owner,curve) { return; }
+         let Some(registry) = folders(&self.editor.project,owner,curve) else { return; };
+         if !moving && index == 1 {
+-            let base = self.preferences.language.text("Папка").into_owned();
+-            let mut number = registry.len() + 1;
+-            while registry.values().any(|v| v == &format!("{base} {number}")) { number += 1; }
+-            self.input(Action::NewModifierFolder(owner,curve), format!("{base} {number}"));
++            self.create_stack_folder(owner,curve);
+             return;
+         }
+         let folder = if index == 0 { None } else {
+@@ -43,15 +40,9 @@ impl App {
+     }
+ 
+     pub(super) fn draw_stack_toolbar(&self, u: &mut Ui, x: f32, top: f32, w: f32, owner: u64, curve: bool) {
+-        let name_field = Action::NewModifierFolder(owner,curve);
+-        if let Some(input) = self.input.as_ref().filter(|edit|edit.purpose == name_field) {
+-            u.field([x+4.,top+3.,w-8.,26.],&input.value,name_field);
+-            return;
+-        }
+         let active = self.stack_active_row(owner,curve);
+         let editable = self.stack_context(owner,curve);
+         let folder = self.stack_folder(owner,curve);
+-        let browse = DropdownKind::ModifierFolders(owner,curve);
+         let moving = DropdownKind::MoveToModifierFolder(owner,curve);
+         let side = ((w-23.)/5.).clamp(16.,28.);
+         let apply = Action::ApplyModifierStack(owner,curve);
+@@ -60,8 +51,8 @@ impl App {
+             (apply,Icon::Check,false,editable && self.stack_tree(owner,curve).is_some_and(|tree| !tree.roots.is_empty())),
+             (Action::Undo,Icon::Undo,false,editable && self.editor.can_undo()),
+             (Action::Redo,Icon::Redo,false,editable && self.editor.can_redo()),
+-            (Action::DropdownOpen(browse),Icon::Folder,folder.is_some(),editable),
+-            (Action::DropdownOpen(moving),Icon::FolderAdd,false,editable && active.is_some() && registry.is_some_and(|r| !r.is_empty())),
++            (Action::NewModifierFolder(owner,curve),Icon::FolderAdd,false,editable),
++            (Action::DropdownOpen(moving),Icon::Folder,false,editable && active.is_some() && registry.is_some_and(|r| !r.is_empty())),
+         ].into_iter().enumerate() {
+             let gap = if i==0 {0.} else {6.};
+             let bounds = [x+4.+i as f32*(side+1.)+gap,top+3.,side,25.];
+@@ -145,7 +136,7 @@ impl App {
+         if curve {
+             let result=self.editor.project.node(owner).unwrap().curve.as_ref().unwrap().evaluated_curve();
+             if let Some(mut c)=self.result(result) {
+-                c.modifier_folders.clear(); c.modifier_folder_positions.clear();
++                c.modifier_folders.clear(); c.modifier_folder_positions.clear(); c.folder_appearance=Default::default();
+                 if self.save_curve_stack(owner,c) {
+                     self.curves.expanded_modifiers.retain(|(n,_)|*n!=owner);
+                     self.curves.active_curve_modifier=None; self.curves.modifier_query=None;
+@@ -156,7 +147,7 @@ impl App {
+             let ids=tree.flat().into_iter().map(|(id,_)|id).collect::<BTreeSet<_>>();
+             if ids.is_empty() {
+                 let r=self.editor.transact("Применить модификаторы",|p|{
+-                    let n=p.node_mut(owner).unwrap(); n.modifier_folders.clear(); n.modifier_folder_positions.clear();
++                    let n=p.node_mut(owner).unwrap(); n.modifier_folders.clear(); n.modifier_folder_positions.clear(); n.folder_appearance=Default::default();
+                 });
+                 if self.result(r).is_some(){self.update_dirty();}
+             }else{ self.bake_modifier_selection(owner,ids); }
+@@ -304,8 +295,18 @@ impl App {
+         u.hits.push(ui::Hit{rect:r,action:Action::StackFolderRow(owner,curve,folder)});
+         Icon::DragDots.draw(u,[x+3.,y+6.,13.,15.],p.muted);
+         u.disclosure_button([x+17.,y+2.,18.,h-4.],Some(Action::StackFolderExpand(owner,curve,folder)),open);
+-        Icon::Folder.draw(u,[x+38.,y+5.,18.,17.],if active {p.accent}else{p.text});
+-        u.raw_fitted_label([x+61.,y+6.,(w-65.).max(1.),18.],name,12.,p.text);
++        let Some(appearance)=self.folder_appearance(owner,curve) else {return;};
++        let shown=appearance.shows(Some(folder));
++        let color=appearance.colors.get(&folder).copied().map(super::folder_palette::folder_rgb).unwrap_or(p.muted);
++        Icon::Folder.draw(u,[x+37.,y+5.,18.,17.],color);
++        self.stack_title(u,[x+59.,y+2.,(w-116.).max(1.),h-4.],owner,curve,folder,true,name,if shown{p.text}else{p.muted});
++        if self.modifier_editable(owner) {
++            let swatch=[x+w-52.,y+2.,23.,h-4.];
++            u.hits.push(ui::Hit{rect:swatch,action:Action::FolderPalette(owner,curve,folder)});
++            u.rounded_rect([swatch[0]+5.,y+h*0.5-6.,12.,12.],p.text,6.);
++            u.rounded_rect([swatch[0]+6.,y+h*0.5-5.,10.,10.],color,5.);
++            u.eye_button([x+w-27.,y+2.,25.,h-4.],Action::FolderEye(owner,curve,folder),shown);
++        }
+     }
+ 
+     pub(super) fn draw_stack_drop(&self,u:&mut Ui,owner:u64,curve:bool) {
+diff --git a/crates/app/src/saved_views.rs b/crates/app/src/saved_views.rs
+new file mode 100644
+index 0000000..5f4161c
+--- /dev/null
++++ b/crates/app/src/saved_views.rs
+@@ -0,0 +1,104 @@
++use super::*;
++use crate::ui::CameraTool as C;
++
++const GRID_ROWS:usize=2;
++fn columns(w:f32)->usize { (w/108.).floor().clamp(2.,4.) as usize }
++
++impl App {
++    pub(super) fn saved_camera_frame(&self,mut viewport:[f32;4],aspect:f32,scale:f32)->[f32;4] {
++        if self.preferences.camera_view_strip {
++            let margin=(36.*scale).min(viewport[3]*0.22);
++            viewport[1]+=margin;viewport[3]-=2.*margin;
++        }
++        super::camera_controls::frame_rect(viewport,aspect)
++    }
++    fn grid_columns(&self)->usize{columns(self.right_panel_rect()[2]-32.)}
++    pub(super) fn saved_grid_max(&self)->usize{
++        self.editor.project.saved_views.len().div_ceil(self.grid_columns()).saturating_sub(GRID_ROWS)
++    }
++    fn strip_count(w:f32)->usize{((w-58.)/110.).floor().max(1.) as usize}
++    pub(super) fn reveal_saved_view(&mut self,index:usize){
++        let row=index/self.grid_columns();
++        self.saved_grid_offset=self.saved_grid_offset.clamp(row.saturating_sub(1),row).min(self.saved_grid_max());
++        let vp=self.viewport();let config=&self.editor.project.render_settings;
++        let gate=self.saved_camera_frame(vp,config.output_width as f32/config.output_height.max(1) as f32,1.);
++        let count=Self::strip_count(gate[2]);
++        self.saved_strip_offset=self.saved_strip_offset.clamp((index+1).saturating_sub(count),index)
++            .min(self.editor.project.saved_views.len().saturating_sub(count));
++    }
++    fn saved_card(&self,u:&mut Ui,r:[f32;4],index:usize){
++        let entry=&self.editor.project.saved_views[index];let p=u.palette();let active=self.last_saved_view==Some(index);
++        u.menu_row(r,Action::CameraTool(C::RecallView(index)),active);
++        Icon::Camera.draw(u,[r[0]+5.,r[1]+4.,15.,15.],if active{p.accent}else{p.muted});
++        u.raw_fitted_label([r[0]+24.,r[1]+4.,(r[2]-27.).max(1.),r[3]-5.],&entry.name,12.,p.text);
++    }
++    pub(super) fn draw_saved_grid(&self,u:&mut Ui,x:f32,y:f32,w:f32){
++        let p=u.palette(); let save=Action::CameraTool(C::SaveView);
++        if let Some(edit)=self.input.as_ref().filter(|e|e.purpose==save) {u.field([x,y,w-34.,25.],&edit.value,save);}
++        else if self.camera_view.is_some(){u.quiet_icon_button([x,y,w-34.,25.],"Сохранить ракурс…",save,false,Icon::Save);}
++        else {u.disabled_icon_button([x,y,w-34.,25.],"Сохранить ракурс…",Icon::Save);}
++        if self.last_saved_view.is_some_and(|i|i<self.editor.project.saved_views.len()) {
++            u.scene_close_button([x+w-30.,y,30.,25.],Action::CameraTool(C::DeleteView));
++        }
++        u.checkbox([x,y+29.,w,24.],"Лента ракурсов под кадром",Action::ToggleViewStrip,self.preferences.camera_view_strip);
++        let top=y+57.;let height=62.;u.surface([x,top,w,height],p.bg);
++        let count=self.editor.project.saved_views.len();let cols=columns(w);
++        let rows=count.div_ceil(cols);let max=rows.saturating_sub(GRID_ROWS);
++        let offset=self.saved_grid_offset.min(max);let cell=(w-20.)/cols as f32;
++        for (i,index) in (offset*cols..count).take(cols*GRID_ROWS).enumerate() {
++            self.saved_card(u,[x+3.+(i%cols) as f32*cell,top+3.+(i/cols) as f32*28.,cell-3.,25.],index);
++        }
++        if count==0 {u.fitted_label([x+8.,top+20.,w-26.,22.],"Нет сохранённых ракурсов",12.,p.muted);}
++        let track=[x+w-12.,top+3.,8.,height-6.];
++        if max>0 {u.vertical_scrollbar(track,offset as f32/max as f32,GRID_ROWS as f32/rows as f32,Action::SavedGridScroll);}
++        else {u.rounded_rect(track,p.border,4.);}
++    }
++
++    pub(super) fn draw_saved_strip(&self,u:&mut Ui,frame:[f32;4]){
++        let [x,top,w,h]=frame;if w<110.{return;}
++        let y=top+h+3.;let p=u.palette();u.surface([x,y,w,30.],p.panel);
++        let n=self.editor.project.saved_views.len();
++        if n==0 {u.fitted_label([x+8.,y+6.,w-16.,20.],"Нет сохранённых ракурсов",12.,p.muted);return;}
++        let count=Self::strip_count(w);let start=self.saved_strip_offset.min(n.saturating_sub(count));let cell=(w-58.)/count as f32;
++        for (i,index) in (start..n).take(count).enumerate(){self.saved_card(u,[x+29.+cell*i as f32,y+3.,cell-3.,24.],index);}
++        for (left,step,on,icon) in [(x+2.,-1,start>0,Icon::Previous),(x+w-27.,1,start+count<n,Icon::Next)]{
++            if on{u.quiet_icon_button([left,y+2.,25.,26.],"",Action::SavedStripPage(step),false,icon);}
++            else{u.disabled_icon_button([left,y+2.,25.,26.],"",icon);}
++        }
++    }
++
++    pub(super) fn page_saved_strip(&mut self,step:i8){
++        if self.camera_view.is_none() || !self.preferences.camera_view_strip{return;}
++        let config=&self.editor.project.render_settings;
++        let gate=self.saved_camera_frame(self.viewport(),config.output_width as f32/config.output_height.max(1) as f32,1.);
++        let page=Self::strip_count(gate[2]);
++        self.saved_strip_offset=self.saved_strip_offset.saturating_add_signed(step as isize*page as isize)
++            .min(self.editor.project.saved_views.len().saturating_sub(page));
++        self.redraw();
++    }
++    pub(super) fn start_saved_grid(&mut self){
++        let Some(track)=self.ui.hits.iter().find(|h|h.action==Action::SavedGridScroll).map(|h|h.rect) else{return;};
++        let max=self.saved_grid_max() as f32;if max<=0.{return;}
++        let thumb=(track[3]*2./(max+2.)).clamp(16.,track[3]);
++        let scale=max/(track[3]-thumb).max(1.);
++        let current=(self.saved_grid_offset as f32).min(max);
++        let top=track[1]+current/scale;
++        let value=if self.mouse[1]<top || self.mouse[1]>top+thumb {((self.mouse[1]-track[1]-thumb/2.)*scale).clamp(0.,max)}else{current};
++        self.saved_grid_offset=value.round() as usize;
++        self.drag=Some(Drag::SavedGrid{start:self.mouse[1],value,scale});self.drag_button=Some(MouseButton::Left);
++    }
++    pub(super) fn saved_view_wheel(&mut self,delta:f32)->bool{
++        if self.has_modal() || self.drag.is_some() || !delta.is_finite() || delta==0.{return false;}
++        if let Some(r)=self.ui.hits.iter().find(|h|h.action==Action::SavedGridScroll).map(|h|h.rect){
++            if ui::contains([self.right_panel_rect()[0]+16.,r[1],self.right_panel_rect()[2]-32.,r[3]],self.mouse){
++                self.saved_grid_offset=self.saved_grid_offset.saturating_add_signed(if delta<0.{1}else{-1}).min(self.saved_grid_max());
++                self.redraw();return true;
++            }
++        }
++        if self.preferences.camera_view_strip && self.camera_view.is_some(){
++            let s=&self.editor.project.render_settings;let g=self.saved_camera_frame(self.viewport(),s.output_width as f32/s.output_height.max(1) as f32,1.);
++            if ui::contains([g[0],g[1]+g[3]+3.,g[2],30.],self.mouse){self.page_saved_strip(if delta<0.{1}else{-1});return true;}
++        }
++        false
++    }
++}
+diff --git a/crates/app/src/scene_tree.rs b/crates/app/src/scene_tree.rs
+index 0b8862a..351123b 100644
+--- a/crates/app/src/scene_tree.rs
++++ b/crates/app/src/scene_tree.rs
+@@ -298,7 +298,7 @@ impl App {
+                     || p.material(mat).is_some_and(|m|m.name.to_lowercase().contains(&query));
+                 let open=|branch| !query.is_empty() || !self.scene_tools.closed_branches.contains(&(id,branch));
+                 if let Some(c)=node.curve.as_ref().filter(|_|hidden&(1<<12)==0) {
+-                    let matched=|m:&poseforge_core::CurveModifier| show_all || [crate::localization::Language::Russian,crate::localization::Language::English,self.preferences.language].into_iter().any(|l|l.text(m.kind.label()).to_lowercase().contains(&query));
++                    let matched=|m:&poseforge_core::CurveModifier| show_all || [crate::localization::Language::Russian,crate::localization::Language::English,self.preferences.language].into_iter().any(|l|l.stack_name(m.label(),m.kind.label()).to_lowercase().contains(&query));
+                     if c.modifiers.iter().any(matched) {
+                         result.push(SceneEntry::Branch(id,B::SplineModifiers,depth));
+                         if open(B::SplineModifiers){result.extend(c.modifiers.iter().filter(|m|matched(m)).map(|m|SceneEntry::CurveModifier(id,m.id,depth+1)));}
+@@ -968,7 +968,7 @@ impl App {
+                         let x=52.+indent;
+                         u.menu_row(r,Action::SceneCurveModifier(*node,*row),self.curves.active_curve_modifier==Some((*node,*row)) && self.surface.tab==8 && self.editor.selected==Some(*node) && !self.curve_mesh_target(*node));
+                         super::curve_tools::modifier_icon(m.kind).draw(u,[x+2.,y+4.,16.,16.],p.muted);
+-                        u.fitted_label([x+23.,y+5.,(lw-x-81.).max(1.),18.],m.kind.label(),12.,if m.enabled {p.text}else{p.muted});
++                        self.stack_title(u,[x+23.,y+1.,(lw-x-81.).max(1.),23.],*node,true,*row,false,&u.language.stack_name(m.label(),m.kind.label()),if m.enabled {p.text}else{p.muted});
+                         u.eye_button([lw-54.,y+1.,25.,23.],Action::SceneCurveModifierVisible(*node,*row),m.enabled);
+                         u.scene_close_button([lw-27.,y+1.,25.,23.],Action::SceneCurveModifierRemove(*node,*row));
+                     }
+@@ -1007,8 +1007,8 @@ impl App {
+                     if selected {u.surface_outline(r,p.accent);}else if ui::contains(r,self.mouse) {u.surface(r,p.hover);}
+                     let color=if modifier.enabled {p.text}else{p.muted};
+                     Icon::modifier(modifier.settings.kind()).draw(u,[x+2.,y+4.,18.,18.],color);
+-                    u.raw_fitted_label([x+28.,y+5.,(lw-x-88.).max(1.),17.],&u.language.modifier_name(modifier),11.,color);
+                     u.hits.push(ui::Hit {rect:r,action:Action::Modifier(ui::ModifierAction::Select(*node,*id))});
++                    self.stack_title(u,[x+28.,y+1.,(lw-x-88.).max(1.),23.],*node,false,*id,false,&u.language.modifier_name(modifier),color);
+                     if modifier.surface_effect().and_then(|e|e.material).is_some() && self.scene_tools.hidden_types&(1<<11)==0 {
+                         u.disclosure_button([x-23.,y+2.,22.,22.],Some(Action::SceneModifierExpand(*node,*id)),
+                             !self.scene_query.trim().is_empty() || !self.scene_tools.closed_modifier_materials.contains(&(*node,*id)));
 diff --git a/crates/app/src/ui.rs b/crates/app/src/ui.rs
-index 8a929ad..6ce59dd 100644
+index 8a929ad..13c6470 100644
 --- a/crates/app/src/ui.rs
 +++ b/crates/app/src/ui.rs
 @@ -301,7 +301,7 @@ pub enum DropdownKind {
@@ -183,6 +1318,141 @@ index 8a929ad..6ce59dd 100644
      OriginMode(u64,u64,bool),
      Expand(u64,u64), Animate(u64,u64), Bloom(u64,u64), ApplyRow(u64,u64), PickCurve(u64,u64), Orientation(u64,u64,bool),
      Add(poseforge_core::ModifierKind), Select(u64,u64), Toggle(u64,u64), Remove(u64,u64),
+@@ -795,6 +795,14 @@ pub enum Action {
+     ApplyModifierStack(u64, bool),
+     StackFolderRow(u64, bool, u64),
+     StackFolderExpand(u64, bool, u64),
++    FolderEye(u64, bool, u64),
++    FolderPalette(u64, bool, u64),
++    FolderColor(u8),
++    RenameStack(u64, bool, u64, bool),
++    ViewSearch,
++    ToggleViewStrip,
++    SavedGridScroll,
++    SavedStripPage(i8),
+     CurvePointSearch(u64),
+     CurvePointClear(u64),
+     RouteScroll(u64, RouteList, i8),
+@@ -1112,7 +1120,7 @@ impl Action {
+         }
+     }
+     fn is_search_field(&self) -> bool {
+-        self.search_clear().is_some() || matches!(self, Self::CameraEffectSearch | Self::ModifierSearch)
++        self.search_clear().is_some() || matches!(self, Self::ViewSearch | Self::CameraEffectSearch | Self::ModifierSearch)
+     }
+     fn text_reserve(&self) -> f32 {
+         if self.search_clear().is_some() {
+@@ -1125,7 +1133,7 @@ impl Action {
+     pub fn is_field(&self) -> bool {
+         if matches!(self, Self::Author(AuthorAction::ArrayDistance)) { return true; }
+         if matches!(self,Self::Construction(ConstructionAction::Field(_))|Self::Author(AuthorAction::SimplifyRatio|AuthorAction::MirrorField(_))) {return true;}
+-        if matches!(self, Self::Optical(_,_,OpticalEdit::Value) | Self::MeshOpacity | Self::MeshEdgeWidth | Self::VertexSize | Self::ToolPanelTransparency | Self::GridSize | Self::GridSpacing | Self::CameraEffectSearch | Self::ModifierSearch | Self::CurvePointSearch(_) | Self::NewModifierFolder(..)) { return true; }
++        if matches!(self, Self::Optical(_,_,OpticalEdit::Value) | Self::MeshOpacity | Self::MeshEdgeWidth | Self::VertexSize | Self::ToolPanelTransparency | Self::GridSize | Self::GridSpacing | Self::CameraEffectSearch | Self::ModifierSearch | Self::CurvePointSearch(_) | Self::RenameStack(..) | Self::ViewSearch) { return true; }
+         if matches!(self, Self::BoneDisplay(BoneDisplayAction::BodyColor | BoneDisplayAction::JointColor | BoneDisplayAction::Size(_))) { return true; }
+         if matches!(self,Self::Modifier(ModifierAction::Field(..))) {return true;}
+         if matches!(self,Self::Fx(FxAction::Field(_)|FxAction::Color|FxAction::KeyColor(_)|FxAction::SmokeColor)) {return true;}
+@@ -1312,7 +1320,10 @@ impl Action {
+             Self::Modifier(ModifierAction::Select(..)) => Some("Shift — диапазон · Ctrl — добавить или снять выделение · перетащите для перемещения"),
+             Self::ApplyModifierStack(..) => Some("Применить весь стек, включая папки"),
+             Self::StackFolderRow(..) => Some("Перетащите папку или поместите в неё модификаторы"),
+-            Self::NewModifierFolder(..) => Some("Название папки модификаторов"),
++            Self::NewModifierFolder(..) => Some("Добавить папку"),
++            Self::FolderEye(..) => Some("Видимость папки модификаторов"),
++            Self::FolderPalette(..) => Some("Цвет папки"),
++            Self::RenameStack(..) => Some("Переименовать"),
+             Self::DropdownOpen(DropdownKind::MotionPathSettings) => Some("Настройки траектории"),
+             Self::DropdownOpen(DropdownKind::ModifierFolders(..)) => Some("Открыть или создать папку модификаторов"),
+             Self::DropdownOpen(DropdownKind::MoveToModifierFolder(..)) => Some("Переместить выбранные модификаторы в папку"),
+diff --git a/crates/app/src/viewport_controls.rs b/crates/app/src/viewport_controls.rs
+index 7f6d189..15fea8f 100644
+--- a/crates/app/src/viewport_controls.rs
++++ b/crates/app/src/viewport_controls.rs
+@@ -277,7 +277,7 @@ impl App {
+         u.toolbar_icon_button(
+             self.view_menu_rect(),
+             Action::ToggleViewMenu,
+-            matches!(self.menu, Some(crate::chrome::Menu::View | crate::chrome::Menu::Normals)),
++            matches!(self.menu, Some(crate::chrome::Menu::View)),
+             Icon::Eye,
+         );
+     }
+@@ -345,7 +345,7 @@ impl App {
+     /// In lock-to-camera mode, all previews derive from the initial pose.
+     pub(super) fn begin_camera_navigation(&mut self, pan: bool, button: MouseButton) -> bool {
+         if self.modeling_live.is_some() || self.authoring.knife.is_some() { return false; }
+-        if !self.camera_navigation_lock || self.camera_view.is_none() {
++        if self.recalled_view.is_some() || !self.camera_navigation_lock || self.camera_view.is_none() {
+             return false;
+         }
+         if let Some(drag) = self.camera_navigation(pan) {
+@@ -407,7 +407,7 @@ impl App {
+     }
+     pub(super) fn camera_scroll(&mut self, delta: f32) -> bool {
+         if self.modeling_live.is_some() || self.authoring.knife.is_some() { return false; }
+-        if !self.camera_navigation_lock || self.camera_view.is_none() {
++        if self.recalled_view.is_some() || !self.camera_navigation_lock || self.camera_view.is_none() {
+             return false;
+         }
+         if let Some(mut drag) = self.camera_navigation(false) {
+diff --git a/crates/app/src/workspace.rs b/crates/app/src/workspace.rs
+index d8844ce..91a6594 100644
+--- a/crates/app/src/workspace.rs
++++ b/crates/app/src/workspace.rs
+@@ -155,6 +155,7 @@ pub struct Preferences {
+     pub performance_overlay: bool,
+     pub grid: bool,
+     pub grid_expanded: bool,
++    pub camera_view_strip: bool,
+     pub grid_settings: poseforge_render::EditorGrid,
+     pub viewport_shading: u8,
+     pub show_backfaces: bool,
+@@ -195,6 +196,7 @@ impl Default for Preferences {
+             performance_overlay: false,
+             grid: true,
+             grid_expanded: false,
++            camera_view_strip:false,
+             grid_settings: Default::default(),
+             viewport_shading: 3,
+             show_backfaces: true,
+@@ -289,6 +291,7 @@ impl Preferences {
+                 spacing: value["grid_spacing"].as_f64().map_or(d.grid_settings.spacing, |v| v as f32),
+             }.sanitized(),
+             grid: value["grid"].as_bool().unwrap_or(d.grid),
++            camera_view_strip:value["camera_view_strip"].as_bool().unwrap_or(d.camera_view_strip),
+             grid_expanded: value["grid_expanded"].as_bool().unwrap_or(d.grid_expanded),
+             viewport_shading: value["viewport_shading"].as_u64().filter(|v| *v <= 3).unwrap_or(3) as u8,
+             show_backfaces: value["show_backfaces"].as_bool().unwrap_or(true),
+@@ -312,7 +315,7 @@ impl Preferences {
+             "left_panel": self.left_panel, "right_panel": self.right_panel,
+             "viewport_shading": self.viewport_shading,
+             "show_backfaces": self.show_backfaces,
+-            "grid": self.grid, "grid_expanded": self.grid_expanded, "grid_size":self.grid_settings.size, "grid_spacing":self.grid_settings.spacing, "skeleton": self.skeleton,
++            "grid": self.grid, "grid_expanded": self.grid_expanded, "camera_view_strip":self.camera_view_strip, "grid_size":self.grid_settings.size, "grid_spacing":self.grid_settings.spacing, "skeleton": self.skeleton,
+             "material_grid":self.material_grid,"material_thumbnail":self.material_thumbnail as u32,"material_favorites":self.material_favorites,"material_category":self.material_category,
+             "adaptive_preview":self.adaptive_preview, "performance_overlay":self.performance_overlay,
+         })
+@@ -440,7 +443,7 @@ pub fn scene_rows_with_rigs(
+         let morph_meshes:BTreeSet<_>=project.meshes.iter().filter(|m|m.morph_targets.iter().any(|t|t.name.to_lowercase().contains(&query))).map(|m|m.id).collect();
+         for n in &project.nodes {
+             if hidden&(1<<12)==0 && n.curve.as_ref().is_some_and(|c|c.modifiers.iter().any(|m|
+-                [crate::localization::Language::Russian,crate::localization::Language::English,language].into_iter().any(|l|l.text(m.kind.label()).to_lowercase().contains(&query)))) {component_matches.insert(n.id);}
++                [crate::localization::Language::Russian,crate::localization::Language::English,language].into_iter().any(|l|l.stack_name(m.label(),m.kind.label()).to_lowercase().contains(&query)))) {component_matches.insert(n.id);}
+             if geometry_query && hidden&1==0 && n.curve.as_ref().is_some_and(|c|c.has_mesh_output()){component_matches.insert(n.id);}
+             let modifier=hidden&(1<<12)==0 && n.modifiers.iter().any(|m|m.name.to_lowercase().contains(&query)
+                 || m.settings.kind().label().to_lowercase().contains(&query)
+diff --git a/crates/core/src/camera.rs b/crates/core/src/camera.rs
+index b95b416..f5fba6b 100644
+--- a/crates/core/src/camera.rs
++++ b/crates/core/src/camera.rs
+@@ -198,6 +198,8 @@ impl DepthOfField {
+ }
+ #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+ pub struct SavedView {
++    #[serde(default,skip_serializing_if="Option::is_none")]
++    pub source_camera: Option<u64>,
+     pub name: String,
+     pub camera: Camera,
+ }
 diff --git a/crates/core/src/curve_modifiers.rs b/crates/core/src/curve_modifiers.rs
 index e22b01f..805ff6f 100644
 --- a/crates/core/src/curve_modifiers.rs
@@ -316,7 +1586,7 @@ index 9a7f883..1ec0ea7 100644
                  n.folder_sources=n.folder_sources.iter().filter_map(|id|map.get(id).copied()).collect();
                  if let Some(binding) = &mut n.curve_binding { binding.curve = map.get(&binding.curve).copied().unwrap_or(binding.curve); }
 diff --git a/crates/core/src/editor.rs b/crates/core/src/editor.rs
-index e77d23a..b032e7b 100644
+index e77d23a..e71322a 100644
 --- a/crates/core/src/editor.rs
 +++ b/crates/core/src/editor.rs
 @@ -226,6 +226,7 @@ impl Editor {
@@ -327,6 +1597,16 @@ index e77d23a..b032e7b 100644
                  node.collision_targets.remove(&lost_meshes);
                  for row in &mut node.modifiers {if let crate::ModifierSettings::Surface(ref mut e)=row.settings {
                      if matches!(e.scatter,crate::ScatterSource::Object(Some(id)) if lost_meshes.contains(&id)) {
+@@ -1305,6 +1306,9 @@ impl Editor {
+             for collection in &mut p.collections {
+                 collection.members.retain(|id| !ids.contains(id));
+             }
++            for view in &mut p.saved_views {
++                if view.source_camera.is_some_and(|id|ids.contains(&id)){view.source_camera=None;}
++            }
+             if p.active_camera.is_some_and(|id| ids.contains(&id)) {
+                 p.active_camera = None;
+             }
 diff --git a/crates/core/src/folder_modifiers.rs b/crates/core/src/folder_modifiers.rs
 index 7986aff..06ad5e7 100644
 --- a/crates/core/src/folder_modifiers.rs
@@ -913,6 +2193,18 @@ index 8b4d595..7bfa35d 100644
      let ab=b-a;let ac=c-a;let ap=p-a;
      let (d1,d2)=(ab.dot(ap),ac.dot(ap));
      if d1<=0.&&d2<=0. {return Vec3::X;}
+diff --git a/crates/core/tests/workspace17.rs b/crates/core/tests/workspace17.rs
+index dd58207..bfef679 100644
+--- a/crates/core/tests/workspace17.rs
++++ b/crates/core/tests/workspace17.rs
+@@ -53,6 +53,7 @@ fn node_surface_sockets_classify_render_pass_and_validate_independent_images() {
+ fn saved_views_reject_invalid_focus_and_keep_the_active_camera_independent() {
+     let mut p = Project::default();
+     p.saved_views.push(SavedView {
++        source_camera:None,
+         name: "Detail".into(),
+         camera: Camera::default(),
+     });
 diff --git a/crates/io/src/project.rs b/crates/io/src/project.rs
 index 12f9ff9..93d0220 100644
 --- a/crates/io/src/project.rs

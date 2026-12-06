@@ -50,7 +50,11 @@ def drag_control(win, hwnd, output):
         time.sleep(.21)
     def shot(name):
         try:
-            image=ImageGrab.grab(window=hwnd)
+            # DX12 updates appear in the composed desktop. PrintWindow may return
+            # the last surface image that existed before user input.
+            origin=wintypes.POINT(0,0)
+            win.ClientToScreen(hwnd,ctypes.byref(origin))
+            image=ImageGrab.grab(bbox=(origin.x,origin.y,origin.x+width,origin.y+height))
             if image.getbbox():image.save(output/name)
         except Exception as e: print("Window image",e)
     target="c_hand_ik.l"
@@ -85,25 +89,6 @@ def drag_control(win, hwnd, output):
     physical_ok=win.SetCursorPos(corner.x,corner.y)
     sample_cursor=wintypes.POINT();win.GetCursorPos(ctypes.byref(sample_cursor))
     print("Physical desktop",physical_ok,tuple((sample_cursor.x,sample_cursor.y)),"request",tuple((corner.x,corner.y)), "choices",choices,flush=True)
-    win.WindowFromPoint.argtypes=[wintypes.POINT];win.WindowFromPoint.restype=wintypes.HWND
-    win.GetForegroundWindow.restype=wintypes.HWND
-    def target_info(h):
-        out=ctypes.create_unicode_buffer(196);win.GetWindowTextW(h,out,196)
-        name=ctypes.create_unicode_buffer(128);win.GetClassNameW(h,name,128)
-        return int(h or 0),out.value,name.value
-    print("Window target",target_info(hwnd),"actual",target_info(win.WindowFromPoint(corner)),"foreground",target_info(win.GetForegroundWindow()),flush=True)
-    def desktop(name):
-        try:ImageGrab.grab().save(output/name)
-        except Exception as e:print(e)
-    # A click on a simple independent toolbar button checks real event routing.
-    method="physical" if physical_ok else "sync"
-    shot("initial.png");desktop("desktop-initial.png")
-    for k in range(2):
-        mouse(44,30,0x0200,0);mouse(44,30,0x0201,1);mouse(44,30,0x0202,0)
-        time.sleep(1.0);shot("menu-"+str(k)+".png");desktop("desktop-menu-"+str(k)+".png")
-    # Escape closes the project menu regardless of whether a second click toggles it.
-    win.PostMessageW(hwnd,0x0100,0x1b,0x10001);win.PostMessageW(hwnd,0x0101,0x1b,0xc0010001)
-    time.sleep(.65)
     tries=[]
     log=output.parent/"gui-requests.jsonl"
     seen=0
@@ -113,8 +98,6 @@ def drag_control(win, hwnd, output):
         tries.append([x,y])
         mouse(x,y,0x0200,0)
         mouse(x,y,0x0201,1)
-        if len(tries) in (1,4,7):
-            time.sleep(.6);shot("pressed-"+str(len(tries))+".png");desktop("desktop-pressed-"+str(len(tries))+".png")
         for t in (0.25,.5,.75,1.0):mouse(x+round(28*scale*t),y-round(16*scale*t),0x0200,1)
         mouse(x+round(28*scale),y-round(16*scale),0x0202,0)
         shot("attempt-"+str(len(tries))+".png")
@@ -124,7 +107,15 @@ def drag_control(win, hwnd, output):
             if len(events)>seen:
                 seen=len(events)
                 if events[-1]["name"]==target and events[-1]["changed_bones"]>0:
-                    time.sleep(.8)
+                    # The event is logged in Blender just before its response is
+                    # written. Wait for the editor to consume and present it.
+                    deadline=time.monotonic()+7
+                    while time.monotonic()<deadline:
+                        time.sleep(.25)
+                        directory=Path(os.environ["ARTWORK_RIG_DIR"])
+                        if not any(directory.glob("request-*.json")) and not any(directory.glob("reply-*.json")):
+                            break
+                    time.sleep(2.0)
                     shot("after.png")
                     info={"controller":target,"client":[width,height],"scale":scale,"attempts":tries,"events":events,"method":method}
                     (output/"drag.json").write_text(json.dumps(info,indent=2))
@@ -156,7 +147,9 @@ def main():
     with errors.open("wb") as error_log, (output / "window-stdout.txt").open("wb") as message_log:
         start = time.monotonic()
         trace = output / "window-import.jsonl"
-        env = dict(os.environ, ARTWORK_IMPORT_TRACE=str(trace))
+        demo_settings=output/"demo-settings.json"
+        demo_settings.write_text(json.dumps({"language":"ru","accent":"red"}),encoding="utf-8")
+        env = dict(os.environ, ARTWORK_IMPORT_TRACE=str(trace), POSEFORGE_SETTINGS=str(demo_settings))
         proc = subprocess.Popen([str(binary), str(scene)], cwd=output, stdout=message_log, stderr=error_log, env=env)
         try:
             while time.monotonic() - start < 70:

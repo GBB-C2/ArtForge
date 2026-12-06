@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import time
@@ -81,6 +82,20 @@ def render(tag,path,t):
 motion=work/"motion.fbx"
 again=work/"motion-roundtrip.glb"
 command("reexport-motion",[exe,"--export-glb",motion,again])
+# Inspect the actual round trip, including target names split across materials.
+bridge_copy = work/"bridge-roundtrip.glb"
+command("reexport-bridge",[exe,"--export-glb",work/"bridge.glb",bridge_copy])
+with bridge_copy.open("rb") as glb:
+    magic,version,_,size,kind = struct.unpack("<4sIII4s",glb.read(20))
+    assert (magic,version,kind)==(b"glTF",2,b"JSON")
+    document=json.loads(glb.read(size))
+original=json.loads((out/"source-blender.json").read_text(encoding="utf-8"))
+expected_shapes=next(m["shape_keys"] for m in original["meshes"] if m["name"]=="mike_body")
+body_meshes=[m for m in document.get("meshes",[]) if m.get("extras",{}).get("targetNames")]
+morph_channels=sum(c["target"]["path"]=="weights" for a in document.get("animations",[]) for c in a["channels"])
+summary["roundtrip_shapes"]={"unique":len(expected_shapes),"body_primitives":len(body_meshes),"animated_channels":morph_channels}
+if len(expected_shapes)!=33 or len(body_meshes)!=3 or morph_channels!=3 or any(m["extras"]["targetNames"]!=expected_shapes for m in body_meshes):
+    problems.append("shape names or animation lost when the body was split by material")
 for path,tag in [(motion,"fbx"),(again,"roundtrip"),(work/"bridge.glb","glb")]:
     first=render(tag+"-start",path,0)
     pose=render(tag+"-pose",path,4/60)

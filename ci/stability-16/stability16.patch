@@ -110,7 +110,7 @@ index 2e029b6..8706df9 100644
      progress(0.97, "Подготовка выбора объектов");
      let picks = crate::picking::prepare_picks(&after, &evaluated, &after.nodes[before.nodes.len()..], cancel);
 diff --git a/crates/core/src/humanoid.rs b/crates/core/src/humanoid.rs
-index 0235e4e..288f818 100644
+index 0235e4e..49fe67a 100644
 --- a/crates/core/src/humanoid.rs
 +++ b/crates/core/src/humanoid.rs
 @@ -565,6 +565,7 @@ fn refine_auto_rig_pro(project: &Project, report: &mut DetectionReport) {
@@ -121,7 +121,7 @@ index 0235e4e..288f818 100644
          return;
      }
      let spine: Vec<_> = named
-@@ -606,6 +607,53 @@ fn refine_auto_rig_pro(project: &Project, report: &mut DetectionReport) {
+@@ -606,6 +607,58 @@ fn refine_auto_rig_pro(project: &Project, report: &mut DetectionReport) {
      }
  }
  
@@ -138,7 +138,6 @@ index 0235e4e..288f818 100644
 +        name.strip_prefix("c_spine_")?.strip_suffix("_bend.x")?.parse::<u32>().ok()
 +            .filter(|i| (1..=32).contains(i))
 +    };
-+    let last_spine = scoped.iter().filter_map(|(_, name)| spine_index(name)).max();
 +    let mut aliases = Vec::new();
 +    for (id, name) in scoped {
 +        let role = match name.as_str() {
@@ -152,13 +151,19 @@ index 0235e4e..288f818 100644
 +            "c_thigh_stretch.r" => BoneRole::RightThigh,
 +            "c_leg_stretch.l" => BoneRole::LeftShin,
 +            "c_leg_stretch.r" => BoneRole::RightShin,
-+            name if spine_index(name).is_some_and(|i| i > 1 && Some(i) == last_spine) => BoneRole::Chest,
++            name if spine_index(name).is_some_and(|i| i > 1) => BoneRole::Chest,
 +            _ => continue,
 +        };
-+        aliases.push((*id, role));
++        aliases.push((*id, role, spine_index(name)));
 +    }
-+    let weighted = weighted_joints(project, &aliases.iter().map(|(id, _)| *id).collect());
-+    for (id, role) in aliases.into_iter().filter(|(id, _)| weighted.contains(id)) {
++    let wanted = aliases.iter().map(|(id, _, _)| *id).collect();
++    let weighted = weighted_joints(project, &wanted);
++    aliases.retain(|(id, _, _)| weighted.contains(id));
++    let last_spine = aliases.iter().filter_map(|(_, _, i)| *i).max();
++    for (id, role, spine) in aliases {
++        if role == BoneRole::Chest && spine != last_spine {
++            continue;
++        }
 +        let candidates = report.candidates.get_mut(&role).unwrap();
 +        let reason = "Auto-Rig Pro: деформирующая кость с ненулевыми весами в выбранном скелете";
 +        if let Some(candidate) = candidates.iter_mut().find(|c| c.node == id) {
@@ -226,10 +231,10 @@ index be41739..8b4d595 100644
  mod tests {
      use super::*;
 diff --git a/crates/core/tests/humanoid.rs b/crates/core/tests/humanoid.rs
-index 7748155..0ca742f 100644
+index 7748155..a1ba413 100644
 --- a/crates/core/tests/humanoid.rs
 +++ b/crates/core/tests/humanoid.rs
-@@ -442,3 +442,28 @@ fn mixed_skinned_and_unskinned_characters_stay_independent() {
+@@ -442,3 +442,29 @@ fn mixed_skinned_and_unskinned_characters_stay_independent() {
          .values()
          .all(|id| *id > 100 && *id < 1000));
  }
@@ -253,6 +258,7 @@ index 7748155..0ca742f 100644
 +    body.skin = Some(Skin {joints:renames.iter().map(|(id,_)|*id).collect(), inverse_bind_matrices:vec![Mat4::IDENTITY;renames.len()]});
 +    p.meshes.push(mesh); p.nodes.push(body);
 +    p.nodes.push(joint(102, "c_arm_stretch.l.001", 7));
++    p.nodes.push(joint(103, "c_spine_07_bend.x", 4));
 +    let report = detect_humanoid(&p, Some(1));
 +    assert_eq!(report.resolved.assignments.len(), 17);
 +    assert_eq!(report.resolved.assignments[&BoneRole::LeftUpperArm], 7);
@@ -283,7 +289,7 @@ index 08f3fe9..933c740 100644
      if dropped > 0 {
          imported
 diff --git a/crates/io/src/import.rs b/crates/io/src/import.rs
-index cc1f4c3..7dcc565 100644
+index cc1f4c3..424ae3d 100644
 --- a/crates/io/src/import.rs
 +++ b/crates/io/src/import.rs
 @@ -28,12 +28,24 @@ pub struct ImportReport {
@@ -496,7 +502,7 @@ index cc1f4c3..7dcc565 100644
          } else if include_empty_nodes {
              min = min.min(offset);
              max = max.max(offset);
-@@ -1216,10 +1298,15 @@ pub fn imported_scene_bounds(
+@@ -1216,10 +1298,21 @@ pub fn imported_scene_bounds(
  }
  
  pub(crate) fn frame_project(project: &mut Project, cancel: &AtomicBool) -> Result<()> {
@@ -504,13 +510,19 @@ index cc1f4c3..7dcc565 100644
 -        .global_transforms()
 -        .map_err(|e| IoError::Invalid(e.to_string()))?;
 -    if let Some((min, max)) = imported_scene_bounds(project, &globals, false, cancel)? {
-+    let bounds = if project.clips.is_empty() {
++    if cancel.load(Ordering::Relaxed) {
++        return Err(IoError::Cancelled);
++    }
++    // A clip may start with a singular animated transform while the authored
++    // rest pose is valid. Camera fitting must not block opening that project.
++    let first = (!project.clips.is_empty())
++        .then(|| poseforge_core::evaluate_base(project, Some(0), 0., &BTreeMap::new()).ok())
++        .flatten();
++    let bounds = if let Some(first) = first {
++        evaluated_scene_bounds(project, &first, false, cancel)?
++    } else {
 +        let globals = project.global_transforms().map_err(|e| IoError::Invalid(e.to_string()))?;
 +        imported_scene_bounds(project, &globals, false, cancel)?
-+    } else {
-+        let first = poseforge_core::evaluate_base(project, Some(0), 0., &BTreeMap::new())
-+            .map_err(|e| IoError::Invalid(e.to_string()))?;
-+        evaluated_scene_bounds(project, &first, false, cancel)?
 +    };
 +    if let Some((min, max)) = bounds {
          let center = (min + max) * 0.5;
@@ -591,7 +603,7 @@ index 419d4c6..9adcb51 100644
          }
          influences.sort_unstable_by_key(|&(joint, _)| joint);
 diff --git a/crates/io/tests/skin_import.rs b/crates/io/tests/skin_import.rs
-index 817c34b..3e80300 100644
+index 817c34b..8f2d20f 100644
 --- a/crates/io/tests/skin_import.rs
 +++ b/crates/io/tests/skin_import.rs
 @@ -307,6 +307,9 @@ fn strongest_four_across_all_sets_keep_the_rig_pose_and_roundtrip() {
@@ -604,7 +616,7 @@ index 817c34b..3e80300 100644
      assert!(imported.report.warnings[0].contains("для 3 вершин"));
      assert!(imported.report.warnings[0].contains("деформация может отличаться"));
      let mut project = Project::default();
-@@ -376,3 +379,41 @@ fn too_many_weight_sets_are_bounded_before_buffer_io() {
+@@ -376,3 +379,71 @@ fn too_many_weight_sets_are_bounded_before_buffer_io() {
      let error = import_gltf(dir.path().join("rig.gltf")).unwrap_err();
      assert!(matches!(error, IoError::Limit(_)), "{error}");
  }
@@ -645,4 +657,34 @@ index 817c34b..3e80300 100644
 +    let cancel = std::sync::atomic::AtomicBool::new(false);
 +    let (lo, hi) = poseforge_io::evaluated_scene_bounds(&p, &sampled, false, &cancel).unwrap().unwrap();
 +    assert!((lo-Vec3::Y).length() < 1e-4 && (hi-Vec3::new(1.,2.,0.)).length() < 1e-4);
++}
++
++#[test]
++fn camera_can_fall_back_to_rest_for_a_singular_first_key() {
++    let dir = tempfile::tempdir().unwrap();
++    let mut doc = fixture(dir.path(), 1, false);
++    doc["animations"][0]["channels"][0]["target"]["path"] = json!("scale");
++    write(dir.path(), &doc);
++    let p = import_gltf(dir.path().join("rig.gltf")).unwrap().project;
++    assert!((p.camera.target - Vec3::new(0.5, 0.5, 0.)).length() < 1e-4);
++}
++
++#[test]
++fn current_morph_weights_contribute_to_posed_camera_bounds() {
++    let dir = tempfile::tempdir().unwrap();
++    fixture(dir.path(), 1, false);
++    let mut p = import_gltf(dir.path().join("rig.gltf")).unwrap().project;
++    let mesh = &mut p.meshes[0];
++    let len = mesh.vertices.len();
++    mesh.morph_targets.push(poseforge_core::MorphTarget {
++        name: "Slide".into(), positions: vec![[6., 0., 0.]; len].into(), normals: vec![[0.; 3]; len].into(),
++    });
++    let node = p.nodes.iter_mut().find(|n| n.skin.is_some()).unwrap();
++    node.morph_weights = vec![0.];
++    let id = node.id;
++    let mut frame = p.evaluated(Some(0), 0.5).unwrap();
++    frame.morph_weights.insert(id, vec![0.5]);
++    let cancel = std::sync::atomic::AtomicBool::new(false);
++    let (lo,hi) = poseforge_io::evaluated_scene_bounds(&p, &frame, false, &cancel).unwrap().unwrap();
++    assert!((lo-Vec3::new(3.,1.,0.)).length() < 1e-4 && (hi-Vec3::new(4.,2.,0.)).length() < 1e-4);
 +}

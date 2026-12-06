@@ -1,0 +1,54 @@
+name: Check Auto-Rig Pro model import in the distributed Windows editor
+on:
+  push:
+    branches:
+      - codex/qa-auto-rig-pro-mike-s15
+permissions:
+  contents: read
+  actions: read
+jobs:
+  import:
+    runs-on: windows-2022
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Fetch the verified Stability 15 binary and its matching Blender add-on
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: GBB-C2/ArtForge
+          run-id: 47568594936
+          name: 3D-Artwork-0.48.3-Stability-15-Windows-x64
+          path: ${{ runner.temp }}/arp-package
+      - name: Prepare the official sample and Blender
+        shell: pwsh
+        run: |
+          $env:ARP_WORK = Join-Path $env:RUNNER_TEMP 'arp-import'
+          $env:ARP_PACKAGE = Join-Path $env:RUNNER_TEMP 'arp-package/3D-Artwork'
+          "ARP_WORK=$env:ARP_WORK" >> $env:GITHUB_ENV
+          "ARP_PACKAGE=$env:ARP_PACKAGE" >> $env:GITHUB_ENV
+          "PYTHONUTF8=1" >> $env:GITHUB_ENV
+          $env:PYTHONUTF8 = '1'
+          python ci/arp-import/prepare_env.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --disable-pip-version-check --only-binary=:all: numpy scipy pillow
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Import the rig, compare skinned geometry, render and check window responsiveness
+        shell: pwsh
+        run: |
+          python ci/arp-import/run_review.py
+          exit $LASTEXITCODE
+      - name: Preserve measurements and diagnostic frames
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoRigPro-Stability15-import-diagnostics
+          path: ${{ runner.temp }}/arp-import/reports/
+          if-no-files-found: warn
+          retention-days: 7
+

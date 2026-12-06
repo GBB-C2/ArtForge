@@ -112,6 +112,7 @@ jobs:
           "ARTWORK_ROOT=$env:RUNNER_TEMP/artwork-package/3D-Artwork" >> $env:GITHUB_ENV
           "CARGO_TARGET_DIR=$env:RUNNER_TEMP/artwork-target" >> $env:GITHUB_ENV
       - name: Restore Windows dependencies
+        continue-on-error: true
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -123,12 +124,8 @@ jobs:
             artwork-18-ui-geometry-v2
             artwork-18-ui-geometry-v1
             artwork-17-native-controls-v4
-            artwork-17-blender-launch-v3
-            artwork-17-blender-controls-v2
-            artwork-17-blender-controls-v1
             artwork-16-rig-import-v1
             artwork-15-test-binaries-v4
-            artwork-15-test-binaries-
       - name: Build the native release executable
         shell: pwsh
         run: |
@@ -218,6 +215,7 @@ jobs:
           "ARTWORK_ROOT=$env:RUNNER_TEMP/artwork-package/3D-Artwork" >> $env:GITHUB_ENV
           "CARGO_TARGET_DIR=$env:RUNNER_TEMP/artwork-target" >> $env:GITHUB_ENV
       - name: Restore Windows dependencies
+        continue-on-error: true
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -229,12 +227,8 @@ jobs:
             artwork-18-ui-geometry-v2
             artwork-18-ui-geometry-v1
             artwork-17-native-controls-v4
-            artwork-17-blender-launch-v3
-            artwork-17-blender-controls-v2
-            artwork-17-blender-controls-v1
             artwork-16-rig-import-v1
             artwork-15-test-binaries-v4
-            artwork-15-test-binaries-
 
       - name: Check modifier geometry, curves and camera files
         shell: pwsh
@@ -261,6 +255,7 @@ jobs:
           "ARTWORK_ROOT=$env:RUNNER_TEMP/artwork-package/3D-Artwork" >> $env:GITHUB_ENV
           "CARGO_TARGET_DIR=$env:RUNNER_TEMP/artwork-target" >> $env:GITHUB_ENV
       - name: Restore Windows dependencies
+        continue-on-error: true
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -272,12 +267,8 @@ jobs:
             artwork-18-ui-geometry-v2
             artwork-18-ui-geometry-v1
             artwork-17-native-controls-v4
-            artwork-17-blender-launch-v3
-            artwork-17-blender-controls-v2
-            artwork-17-blender-controls-v1
             artwork-16-rig-import-v1
             artwork-15-test-binaries-v4
-            artwork-15-test-binaries-
 
       - name: Check the native controls and all language catalogs
         shell: pwsh

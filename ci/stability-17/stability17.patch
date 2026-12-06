@@ -199,10 +199,10 @@ index 19f1aa0..0fd110f 100644
  maintainer = "ArtForge contributors"
 diff --git a/addons/blender/artforge_export/rig_controls.py b/addons/blender/artforge_export/rig_controls.py
 new file mode 100644
-index 0000000..0b548dd
+index 0000000..20b6e4e
 --- /dev/null
 +++ b/addons/blender/artforge_export/rig_controls.py
-@@ -0,0 +1,317 @@
+@@ -0,0 +1,327 @@
 +# SPDX-License-Identifier: MIT
 +"""Author's viewport outlines and an opt-in, local, data-only pose session."""
 +from contextlib import contextmanager
@@ -469,9 +469,19 @@ index 0000000..0b548dd
 +                self.bone(i).matrix_basis = m
 +            before, old_frames, old_weights = self.rig.capture()
 +            apply_delta(b, delta)
++            saved_input = trs(b.matrix_basis)
++            # Evaluate the same stored channels that Undo and a reopened project will replay.
++            # Tracking constraints can choose a different angle if their input is changed
++            # incrementally or before another controller has finished updating.
++            for i, state in original.items():
++                restore(self.bone(i), state)
++            self.layer.update()
++            base[slot] = matrix(saved_input)
++            for i in sorted(base):
++                self.bone(i).matrix_basis = base[i]
 +            after, frames, weights = self.rig.capture()
 +            return dict(
-+                input=trs(b.matrix_basis),
++                input=saved_input,
 +                bones={i: trs(m) for i, m in after.items() if not close_matrix(m, before[i])},
 +                frames={i: columns(m) for i, m in frames.items() if not close_matrix(m, old_frames[i])},
 +                weights={i: w for i, w in weights.items() if any(abs(x-y) > 1e-6 for x, y in zip(w, old_weights[i]))})

@@ -1,0 +1,24 @@
+name: Format new controller modules
+on:
+  push:
+    branches: [codex/stability-17-blender-rig-controls]
+    paths: ['ci/stability-17/format.patch','.github/workflows/stability-17-style.yml']
+permissions:
+  contents: read
+jobs:
+  style:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          cd "$RUNNER_TEMP"
+          git apply "$GITHUB_WORKSPACE/ci/stability-17/format.patch"
+          rustfmt --edition 2021 crates/app/src/{rig_link,blender_pose}.rs crates/core/src/blender_controls.rs
+          tar -cf formatted.tar crates
+      - uses: actions/upload-artifact@v4
+        with:
+          name: formatted-controller-modules
+          path: ${{ runner.temp }}/formatted.tar
+          retention-days: 1

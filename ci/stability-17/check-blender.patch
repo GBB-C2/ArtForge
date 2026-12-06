@@ -1,5 +1,5 @@
 diff --git a/addons/blender/artforge_export/__init__.py b/addons/blender/artforge_export/__init__.py
-index 593114e..662f323 100644
+index 593114e..d37b0b6 100644
 --- a/addons/blender/artforge_export/__init__.py
 +++ b/addons/blender/artforge_export/__init__.py
 @@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
@@ -95,7 +95,7 @@ index 593114e..662f323 100644
                                     export_force_sampling=True, export_bake_animation=True, export_anim_slide_to_zero=True,
                                     export_anim_scene_split_object=False)
 -                with preserve_edit_state(context), export_scope(scene, selected) as scope:
-+                with preserve_edit_state(context), export_scope(scene, selected, self.pose_controls) as scope, rig_controls.export_rig(self.pose_controls) as rig:
++                with preserve_edit_state(context), rig_controls.export_rig(self.pose_controls) as rig, export_scope(scene, selected, self.pose_controls) as scope:
                      result = bpy.ops.export_scene.gltf(**options, **scope)
                  if "FINISHED" not in result or not complete_glb(temporary):
                      self.report({"ERROR"}, tr("Blender could not export the scene"))
@@ -170,10 +170,10 @@ index 19f1aa0..0fd110f 100644
  maintainer = "ArtForge contributors"
 diff --git a/addons/blender/artforge_export/rig_controls.py b/addons/blender/artforge_export/rig_controls.py
 new file mode 100644
-index 0000000..da97ff5
+index 0000000..0b548dd
 --- /dev/null
 +++ b/addons/blender/artforge_export/rig_controls.py
-@@ -0,0 +1,274 @@
+@@ -0,0 +1,317 @@
 +# SPDX-License-Identifier: MIT
 +"""Author's viewport outlines and an opt-in, local, data-only pose session."""
 +from contextlib import contextmanager
@@ -209,6 +209,11 @@ index 0000000..da97ff5
 +    if len(p) != 3 or len(q) != 4 or len(s) != 3 or not all(math.isfinite(v) for v in [*p, *q, *s]):
 +        raise ValueError("Invalid control transform")
 +    return Matrix.LocRotScale(Vector(p), Quaternion((q[3], *q[:3])).normalized(), Vector(s))
++
++
++def joint_local(bone):
++    # With all joints exported, only top-level bones need Blender's Y-up root conversion.
++    return (bone.parent.matrix.inverted_safe() if bone.parent else Y_UP) @ bone.matrix
 +
 +
 +def widget_frame(bone):
@@ -257,6 +262,26 @@ index 0000000..da97ff5
 +            for i, locked in enumerate(b.lock_rotation):
 +                if locked:
 +                    b.rotation_euler[i] = old[2][i]
++    elif any(b.lock_rotation) and not b.lock_rotations_4d:
++        from mathutils import Quaternion
++        if b.rotation_mode == "QUATERNION":
++            previous = Quaternion(old[1])
++            current = b.rotation_quaternion.copy()
++        else:
++            previous = Quaternion(Vector(old[3][1:]), old[3][0])
++            current = Quaternion(Vector(b.rotation_axis_angle[1:]), b.rotation_axis_angle[0])
++        base = previous.to_euler("XYZ")
++        angles = current.to_euler("XYZ", base)
++        for i, locked in enumerate(b.lock_rotation):
++            if locked:
++                angles[i] = base[i]
++        rotation = angles.to_quaternion()
++        if b.rotation_mode == "QUATERNION":
++            rotation.make_compatible(previous)
++            b.rotation_quaternion = rotation
++        else:
++            axis, angle = rotation.to_axis_angle()
++            b.rotation_axis_angle = (angle, *axis)
 +    elif b.lock_rotations_4d:
 +        key = 1 if b.rotation_mode == "QUATERNION" else 3
 +        value = getattr(b, CHANNELS[key])
@@ -278,6 +303,20 @@ index 0000000..da97ff5
 +        self.widgets = set()
 +        self.shapes = {}
 +        self.edge_count = 0
++        # The glTF exporter temporarily updates armature state and collections. Sample the
++        # user's actual frame first so even cyclic tracking helpers start at the stored pose.
++        bpy.context.view_layer.update()
++        deps = bpy.context.evaluated_depsgraph_get()
++        self.start_pose = {}
++        self.start_frames = {}
++        for obj in bpy.context.scene.objects:
++            if obj.type != "ARMATURE":
++                continue
++            for b in obj.evaluated_get(deps).pose.bones:
++                key = (obj.name, b.name)
++                self.start_pose[key] = trs(joint_local(b))
++                if b.custom_shape:
++                    self.start_frames[key] = columns(widget_frame(b))
 +
 +    def slot(self, identity):
 +        return self.slots.setdefault(identity, len(self.slots))
@@ -309,13 +348,17 @@ index 0000000..da97ff5
 +                    scale=not all(bone.lock_scale))
 +
 +    def joint(self, node, b):
-+        slot = self.slot((b.id_data.name, b.name))
-+        self.bones[slot] = (b.id_data.name, b.name)
++        key = (b.id_data.name, b.name)
++        slot = self.slot(key)
++        self.bones[slot] = key
++        if key in self.start_pose:
++            t = self.start_pose[key]
++            node.translation, node.rotation, node.scale = t["translation"], t["rotation"], t["scale"]
 +        data = dict(group=self.group, slot=slot)
 +        widget = self.outline(b)
 +        if widget:
 +            self.widgets.add(slot)
-+            data.update(widget=widget, frame=columns(widget_frame(b)))
++            data.update(widget=widget, frame=self.start_frames[key] if key in self.start_frames else columns(widget_frame(b)))
 +        node.extras = dict(node.extras or {}, artworkRig=data)
 +
 +    def mesh(self, node, obj):
@@ -335,7 +378,7 @@ index 0000000..da97ff5
 +        for slot, (rig, name) in self.bones.items():
 +            b = rigs[rig].pose.bones[name]
 +            # Blender glTF exports bone axes unchanged; the extra Y-up basis is in root joints.
-+            transforms[slot] = (b.parent.matrix.inverted_safe() if b.parent else Y_UP) @ b.matrix
++            transforms[slot] = joint_local(b)
 +            if slot in self.widgets:
 +                frames[slot] = widget_frame(b)
 +        for slot, (name, keys) in self.meshes.items():

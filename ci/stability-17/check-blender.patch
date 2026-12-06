@@ -1,0 +1,440 @@
+diff --git a/addons/blender/artforge_export/__init__.py b/addons/blender/artforge_export/__init__.py
+index 593114e..1443b90 100644
+--- a/addons/blender/artforge_export/__init__.py
++++ b/addons/blender/artforge_export/__init__.py
+@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
+ import bpy
+ from bpy.props import BoolProperty, IntProperty, StringProperty
+ from .material_check import scan
++from . import rig_controls
+ from bpy.types import AddonPreferences, Operator
+ from bpy_extras.io_utils import ExportHelper
+ 
+@@ -22,6 +23,14 @@ _BAKE_KEYED_MESHES = "artforge.bake_shape_modifiers"
+ class glTF2ExportUserExtension:
+     """Blender's glTF exporter discovers these hooks on enabled add-ons."""
+ 
++    def gather_joint_hook(self, node, bone, settings):
++        if rig_controls.EXPORT and settings.get("gltf_export_id") in (_KEEP_KEYS, _BAKE_KEYED_MESHES):
++            rig_controls.EXPORT.joint(node, bone)
++
++    def gather_node_hook(self, node, obj, settings):
++        if rig_controls.EXPORT and settings.get("gltf_export_id") in (_KEEP_KEYS, _BAKE_KEYED_MESHES):
++            rig_controls.EXPORT.mesh(node, obj)
++
+     def gather_node_mesh_hook(self, _mesh_hook, obj, settings):
+         profile = settings.get("gltf_export_id")
+         if profile not in (_KEEP_KEYS, _BAKE_KEYED_MESHES):
+@@ -45,13 +54,16 @@ class glTF2ExportUserExtension:
+ 
+ 
+ @contextmanager
+-def export_scope(scene, selected):
++def export_scope(scene, selected, omit_widgets=False):
++    if omit_widgets:
++        shapes = {b.custom_shape for obj in scene.objects if obj.type == "ARMATURE" for b in obj.pose.bones if b.custom_shape}
++        selected = (set(scene.objects) if selected is None else selected) - shapes
+     if selected is None:
+         yield {}
+         return
+     rigs = {obj.find_armature() for obj in selected if obj.type == "MESH"}
+     rigs.discard(None)
+-    if rigs.issubset(selected):
++    if not omit_widgets and rigs.issubset(selected):
+         yield {"use_selection": True}
+         return
+ 
+@@ -181,6 +193,8 @@ class ExportArtForge(Operator, ExportHelper):
+         default=False,
+     )
+     animations: BoolProperty(name="Animation", default=True)
++    pose_controls: BoolProperty(name="Pose with Blender Controls", default=False,
++        description="Open the current pose in 3D Artwork. Leave Blender open to evaluate IK and drivers")
+     open_after: BoolProperty(name="Open in 3D Artwork", default=False)
+ 
+     def draw(self, context):
+@@ -188,10 +202,13 @@ class ExportArtForge(Operator, ExportHelper):
+         column.prop(self, "selected_only")
+         check = column.operator(CheckArtForgeMaterials.bl_idname, icon="VIEWZOOM")
+         check.selected_only = self.selected_only
+-        column.prop(self, "animations")
++        column.prop(self, "pose_controls")
++        if not self.pose_controls:
++            column.prop(self, "animations")
+         column.prop(self, "bake_keyed_modifiers")
+-        column.prop(self, "open_after")
+-        if self.open_after:
++        if not self.pose_controls:
++            column.prop(self, "open_after")
++        if self.open_after or self.pose_controls:
+             column.prop(context.preferences.addons[__package__].preferences, "executable")
+ 
+     def execute(self, context):
+@@ -220,6 +237,7 @@ class ExportArtForge(Operator, ExportHelper):
+         if len(warnings) > 3:
+             self.report({"WARNING"}, tr("See all entries under Check Materials") + " · " + str(len(warnings)))
+ 
++        animations = self.animations and not self.pose_controls
+         destination = Path(bpy.path.ensure_ext(bpy.path.abspath(self.filepath), self.filename_ext)).absolute()
+         try:
+             with TemporaryDirectory(prefix=".artforge-", dir=destination.parent) as work:
+@@ -231,14 +249,16 @@ class ExportArtForge(Operator, ExportHelper):
+                     export_materials="EXPORT", export_image_format="AUTO", export_image_webp_fallback=True,
+                     export_cameras=True, export_lights=True, export_yup=True,
+                     export_skins=True, export_all_influences=True, export_morph=True,
+-                    export_apply=True, export_animations=self.animations,
+-                    export_current_frame=not self.animations, export_rest_position_armature=self.animations,
++                    export_apply=True, export_animations=animations,
++                    export_current_frame=not animations, export_rest_position_armature=animations,
+                 )
+-                if self.animations:
++                if self.pose_controls:
++                    options.update(export_def_bones=False, export_leaf_bone=False, export_armature_object_remove=False)
++                if animations:
+                     options.update(export_animation_mode="SCENE", export_frame_range=True,
+                                    export_force_sampling=True, export_bake_animation=True, export_anim_slide_to_zero=True,
+                                    export_anim_scene_split_object=False)
+-                with preserve_edit_state(context), export_scope(scene, selected) as scope:
++                with preserve_edit_state(context), export_scope(scene, selected, self.pose_controls) as scope, rig_controls.export_rig(self.pose_controls) as rig:
+                     result = bpy.ops.export_scene.gltf(**options, **scope)
+                 if "FINISHED" not in result or not complete_glb(temporary):
+                     self.report({"ERROR"}, tr("Blender could not export the scene"))
+@@ -248,16 +268,25 @@ class ExportArtForge(Operator, ExportHelper):
+             self.report({"ERROR"}, str(error))
+             return {"CANCELLED"}
+ 
+-        if self.open_after:
++        if self.open_after or self.pose_controls:
+             configured = context.preferences.addons[__package__].preferences.executable
+             program = editor_program(configured)
+             if not program:
+                 self.report({"WARNING"}, tr("GLB saved. Choose the 3D Artwork executable to open it."))
+                 return {"FINISHED"}
++            session = None
+             try:
+-                subprocess.Popen([program, str(destination)], stdin=subprocess.DEVNULL,
+-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+-            except (OSError, ValueError) as error:
++                if self.pose_controls and rig.widgets:
++                    session = rig_controls.Session(rig)
++                elif self.pose_controls:
++                    self.report({"WARNING"}, tr("No visible bone control shapes were exported"))
++                process = subprocess.Popen([program, str(destination)], stdin=subprocess.DEVNULL,
++                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=session.environment() if session else None)
++                if session:
++                    session.start(process)
++            except (OSError, RuntimeError, ValueError) as error:
++                if session:
++                    session.close()
+                 self.report({"WARNING"}, tr("GLB saved. Could not start 3D Artwork.") + " " + str(error))
+                 return {"FINISHED"}
+         self.report({"INFO"}, tr("Exported to 3D Artwork") + " · " + destination.name)
+@@ -287,6 +316,9 @@ _RU = {
+     ("*", "The active scene contains no objects"): "В активной сцене нет объектов",
+     ("*", "Bake Modifiers on Shape-Key Meshes"): "Запечь модификаторы мешей с ключами формы",
+     ("*", "Evaluate viewport modifiers on meshes with shape keys, even if the modifier removes the keys"): "Запечь видимые модификаторы, даже если из-за изменения геометрии будут потеряны ключи формы",
++    ("*", "Pose with Blender Controls"): "Поза с контроллерами Blender",
++    ("*", "Open the current pose in 3D Artwork. Leave Blender open to evaluate IK and drivers"): "Открыть текущую позу в 3D Artwork. Оставьте Blender открытым для расчёта IK и драйверов",
++    ("*", "No visible bone control shapes were exported"): "В экспортируемом скелете нет видимых контуров контроллеров",
+     ("*", "Open in 3D Artwork"): "Открыть в 3D Artwork",
+     ("*", "Choose an output file"): "Выберите выходной файл",
+     ("*", "Select objects to export"): "Выделите объекты для экспорта",
+@@ -306,6 +338,7 @@ def register():
+ 
+ 
+ def unregister():
++    rig_controls.stop_sessions()
+     bpy.types.TOPBAR_MT_file_export.remove(menu_export)
+     bpy.utils.unregister_class(ExportArtForge)
+     bpy.utils.unregister_class(CheckArtForgeMaterials)
+diff --git a/addons/blender/artforge_export/blender_manifest.toml b/addons/blender/artforge_export/blender_manifest.toml
+index 19f1aa0..0fd110f 100644
+--- a/addons/blender/artforge_export/blender_manifest.toml
++++ b/addons/blender/artforge_export/blender_manifest.toml
+@@ -1,6 +1,6 @@
+ schema_version = "1.0.0"
+ id = "artforge_export"
+-version = "1.1.0"
++version = "1.2.0"
+ name = "3D Artwork Export"
+ tagline = "Export a scene or selection as GLB for 3D Artwork"
+ maintainer = "ArtForge contributors"
+diff --git a/addons/blender/artforge_export/rig_controls.py b/addons/blender/artforge_export/rig_controls.py
+new file mode 100644
+index 0000000..ee1fd2a
+--- /dev/null
++++ b/addons/blender/artforge_export/rig_controls.py
+@@ -0,0 +1,273 @@
++# SPDX-License-Identifier: MIT
++"""Author's viewport outlines and an opt-in, local, data-only pose session."""
++from contextlib import contextmanager
++import json
++import math
++import os
++from pathlib import Path
++import tempfile
++import uuid
++
++import bpy
++from mathutils import Matrix, Vector
++
++Y_UP = Matrix(((1, 0, 0, 0), (0, 0, 1, 0), (0, -1, 0, 0), (0, 0, 0, 1)))
++EXPORT = None
++SESSIONS = []
++MAX_VERTICES = 2048
++MAX_EDGES = 4096
++
++
++def columns(m):
++    return [v for col in m.col for v in col]
++
++
++def trs(m):
++    t, r, s = m.decompose()
++    return dict(translation=list(t), rotation=[r.x, r.y, r.z, r.w], scale=list(s))
++
++
++def matrix(t):
++    from mathutils import Quaternion
++    p, q, s = t["translation"], t["rotation"], t["scale"]
++    if len(p) != 3 or len(q) != 4 or len(s) != 3 or not all(math.isfinite(v) for v in [*p, *q, *s]):
++        raise ValueError("Invalid control transform")
++    return Matrix.LocRotScale(Vector(p), Quaternion((q[3], *q[:3])).normalized(), Vector(s))
++
++
++def widget_frame(bone):
++    anchor = bone.custom_shape_transform or bone
++    size = bone.bone.length if bone.use_custom_shape_bone_size else 1.0
++    return bone.matrix.inverted_safe() @ anchor.matrix @ Matrix.LocRotScale(
++        bone.custom_shape_translation, bone.custom_shape_rotation_euler.to_quaternion(),
++        bone.custom_shape_scale_xyz * size)
++
++
++def outline_color(bone):
++    color = bone.color if bone.color.palette != "DEFAULT" else bone.bone.color
++    if color.palette == "CUSTOM":
++        return list(color.custom.normal)
++    if color.palette.startswith("THEME"):
++        return list(bpy.context.preferences.themes[0].bone_color_sets[int(color.palette[5:])-1].normal)
++    return [0.50, 0.76, 0.89]
++
++
++def channels(b):
++    return [tuple(getattr(b, key)) for key in CHANNELS]
++
++
++CHANNELS = ("location", "rotation_quaternion", "rotation_euler", "rotation_axis_angle", "scale")
++
++
++def restore(b, state):
++    for key, value in zip(CHANNELS, state):
++        if tuple(getattr(b, key)) != value:
++            setattr(b, key, value)
++
++
++def apply_delta(b, delta):
++    old = channels(b)
++    b.matrix_basis = b.matrix_basis @ delta
++    for name, locks in [("location", b.lock_location), ("scale", b.lock_scale)]:
++        value = getattr(b, name)
++        for i, locked in enumerate(locks):
++            if locked:
++                value[i] = old[CHANNELS.index(name)][i]
++    if all(b.lock_rotation) or (b.rotation_mode not in ("QUATERNION", "AXIS_ANGLE")):
++        if all(b.lock_rotation):
++            for i in (1, 2, 3):
++                setattr(b, CHANNELS[i], old[i])
++        else:
++            for i, locked in enumerate(b.lock_rotation):
++                if locked:
++                    b.rotation_euler[i] = old[2][i]
++    elif b.lock_rotations_4d:
++        key = 1 if b.rotation_mode == "QUATERNION" else 3
++        value = getattr(b, CHANNELS[key])
++        for i, locked in enumerate([b.lock_rotation_w, *b.lock_rotation]):
++            if locked:
++                value[i] = old[key][i]
++
++
++def close_matrix(a, b):
++    return max(abs(x-y) for x, y in zip(columns(a), columns(b))) < 0.000002
++
++
++class ExportRig:
++    def __init__(self):
++        self.group = uuid.uuid4().hex
++        self.bones = {}
++        self.meshes = {}
++        self.slots = {}
++        self.widgets = set()
++        self.shapes = {}
++        self.edge_count = 0
++
++    def slot(self, identity):
++        return self.slots.setdefault(identity, len(self.slots))
++
++    def outline(self, bone):
++        obj = bone.custom_shape
++        if not obj or bone.bone.hide or (bone.bone.collections and not any(c.is_visible_effectively for c in bone.bone.collections)):
++            return None
++        if obj not in self.shapes:
++            geometry = None
++            if obj.type in {"MESH", "CURVE", "FONT", "SURFACE"}:
++                evaluated = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
++                mesh = evaluated.to_mesh()
++                try:
++                    if mesh and 1 < len(mesh.vertices) <= MAX_VERTICES and 0 < len(mesh.edges) <= MAX_EDGES:
++                        geometry = (list(map(lambda v: list(v.co), mesh.vertices)),
++                                    [list(edge.vertices) for edge in mesh.edges])
++                finally:
++                    evaluated.to_mesh_clear()
++            self.shapes[obj] = geometry
++        if not self.shapes[obj]:
++            return None
++        vertices, edges = self.shapes[obj]
++        if self.edge_count + len(edges) > 160000:
++            return None
++        self.edge_count += len(edges)
++        return dict(vertices=vertices, edges=edges, color=outline_color(bone),
++                    move=not all(bone.lock_location), rotate=not all(bone.lock_rotation),
++                    scale=not all(bone.lock_scale))
++
++    def joint(self, node, b):
++        slot = self.slot((b.id_data.name, b.name))
++        self.bones[slot] = (b.id_data.name, b.name)
++        data = dict(group=self.group, slot=slot)
++        widget = self.outline(b)
++        if widget:
++            self.widgets.add(slot)
++            data.update(widget=widget, frame=columns(widget_frame(b)))
++        node.extras = dict(node.extras or {}, artworkRig=data)
++
++    def mesh(self, node, obj):
++        keys = getattr(obj.data, "shape_keys", None) if obj.type == "MESH" else None
++        names = ((getattr(node.mesh, "extras", None) or {}).get("targetNames") or []) if keys else []
++        if names:
++            slot = self.slot((obj.name, None))
++            self.meshes[slot] = (obj.name, tuple(names))
++            node.extras = dict(node.extras or {}, artworkRig=dict(group=self.group, slot=slot))
++
++    def capture(self):
++        layer = bpy.context.view_layer
++        layer.update()
++        evaluated = bpy.context.evaluated_depsgraph_get()
++        rigs = {name: bpy.data.objects[name].evaluated_get(evaluated) for name, _ in self.bones.values()}
++        transforms, frames, weights = {}, {}, {}
++        for slot, (rig, name) in self.bones.items():
++            b = rigs[rig].pose.bones[name]
++            # Blender glTF exports bone axes unchanged; the extra Y-up basis is in root joints.
++            transforms[slot] = (b.parent.matrix.inverted_safe() if b.parent else Y_UP) @ b.matrix
++            if slot in self.widgets:
++                frames[slot] = widget_frame(b)
++        for slot, (name, keys) in self.meshes.items():
++            values = bpy.data.objects[name].evaluated_get(evaluated).data.shape_keys.key_blocks
++            weights[slot] = [values[k].value for k in keys]
++        return transforms, frames, weights
++
++
++@contextmanager
++def export_rig(enabled):
++    global EXPORT
++    if not enabled:
++        yield None
++        return
++    rig = ExportRig()
++    EXPORT = rig
++    try:
++        yield rig
++    finally:
++        EXPORT = None
++
++
++class Session:
++    def __init__(self, rig):
++        self.rig = rig
++        self.work = tempfile.TemporaryDirectory(prefix="artwork-rig-" + rig.group + "-")
++        self.directory = Path(self.work.name)
++        self.scene = bpy.context.scene
++        self.layer = bpy.context.view_layer
++        self.frame = (self.scene.frame_current, self.scene.frame_subframe)
++        self.initial = self.rig.capture()[0]
++        self.process = None
++
++    def environment(self):
++        return dict(os.environ, ARTWORK_RIG_DIR=str(self.directory), ARTWORK_RIG_TOKEN=self.rig.group)
++
++    def bone(self, slot):
++        if slot not in self.rig.widgets:
++            raise ValueError("Control is no longer available")
++        rig, name = self.rig.bones[slot]
++        return bpy.data.objects[rig].pose.bones[name]
++
++    def solve(self, req):
++        if bpy.context.scene != self.scene or bpy.context.view_layer != self.layer or (
++                self.scene.frame_current, self.scene.frame_subframe) != self.frame:
++            raise ValueError("Blender scene or frame changed. Start a new pose session.")
++        if req.get("group") != self.rig.group or len(req["inputs"]) > len(self.rig.widgets):
++            raise ValueError("Invalid pose session")
++        slot = req["slot"]
++        b = self.bone(slot)
++        base = {int(i): matrix(t) for i, t in req["inputs"].items()}
++        delta = matrix(req["delta"])
++        original = {i: channels(self.bone(i)) for i in {*base, slot}}
++        try:
++            current = self.rig.capture()[0]
++            if any(not close_matrix(m, self.initial[i]) for i, m in current.items()):
++                raise ValueError("The original Blender pose changed. Export the current pose again.")
++            for i, m in base.items():
++                self.bone(i).matrix_basis = m
++            before, old_frames, old_weights = self.rig.capture()
++            apply_delta(b, delta)
++            after, frames, weights = self.rig.capture()
++            return dict(
++                input=trs(b.matrix_basis),
++                bones={i: trs(m) for i, m in after.items() if not close_matrix(m, before[i])},
++                frames={i: columns(m) for i, m in frames.items() if not close_matrix(m, old_frames[i])},
++                weights={i: w for i, w in weights.items() if any(abs(x-y) > 1e-6 for x, y in zip(w, old_weights[i]))})
++        finally:
++            for i, state in original.items():
++                restore(self.bone(i), state)
++            self.layer.update()
++
++    def poll(self):
++        if self.process is not None and self.process.poll() is not None:
++            self.close()
++            return None
++        for request in self.directory.glob("request-*.json"):
++            number = request.stem[8:]
++            if not number.isdigit() or len(number) > 20:
++                continue
++            try:
++                if request.stat().st_size > 4_000_000:
++                    raise ValueError("Oversized pose request")
++                data = self.solve(json.loads(request.read_text(encoding="utf-8")))
++            except Exception as exc:
++                data = dict(error=str(exc))
++            finally:
++                request.unlink(missing_ok=True)
++            data.update(group=self.rig.group, seq=int(number))
++            tmp = self.directory / ("reply-" + number + ".tmp")
++            tmp.write_text(json.dumps(data, allow_nan=False, separators=(",", ":")), encoding="utf-8")
++            tmp.replace(tmp.with_suffix(".json"))
++        return 0.04
++
++    def start(self, process):
++        self.process = process
++        SESSIONS.append(self)
++        self.timer = self.poll
++        bpy.app.timers.register(self.timer, first_interval=0.05)
++
++    def close(self):
++        if self in SESSIONS:
++            SESSIONS.remove(self)
++        self.work.cleanup()
++
++
++def stop_sessions():
++    for session in list(SESSIONS):
++        if bpy.app.timers.is_registered(session.timer):
++            bpy.app.timers.unregister(session.timer)
++        session.close()

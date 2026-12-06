@@ -652,10 +652,10 @@ index a9d3cbc..2062685 100644
              || self.video_preview.is_pending()
 diff --git a/crates/app/src/blender_pose.rs b/crates/app/src/blender_pose.rs
 new file mode 100644
-index 0000000..0b9c52c
+index 0000000..2317f4c
 --- /dev/null
 +++ b/crates/app/src/blender_pose.rs
-@@ -0,0 +1,251 @@
+@@ -0,0 +1,257 @@
 +use super::*;
 +use crate::rig_link::{self, Answer, Connection};
 +
@@ -843,8 +843,14 @@ index 0000000..0b9c52c
 +            nodes: vec![handle, driven],
 +            ..Default::default()
 +        };
-+        let mut app = App::with_project(None, p.clone());
++        let mut app = App::with_project(None, p);
++        let original = app.editor.project.clone();
 +        app.preferences = Preferences::default();
++        app.target = Vec3::ZERO;
++        app.yaw = 0.;
++        app.pitch = 0.;
++        app.distance = 6.;
++        app.orthographic = true;
 +        app.blender_link = Some(Connection::for_test(directory.path().to_owned(), group));
 +        app.select_in_viewport(1);
 +        app.tool = Tool::Move;
@@ -859,7 +865,7 @@ index 0000000..0b9c52c
 +            Transform::default()
 +        );
 +        app.finish_pointer_button(MouseButton::Left);
-+        assert_eq!(app.editor.project, p);
++        assert_eq!(app.editor.project, original);
 +        assert!(app.blender_pending.is_some());
 +        let start = Instant::now();
 +        let req = loop {
@@ -900,7 +906,7 @@ index 0000000..0b9c52c
 +        );
 +        assert_eq!(app.editor.undo_len(), 1);
 +        assert!(app.editor.undo());
-+        assert_eq!(app.editor.project, p);
++        assert_eq!(app.editor.project, original);
 +    }
 +}
 +

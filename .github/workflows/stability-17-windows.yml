@@ -85,8 +85,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ${{ runner.temp }}/artwork-target
-          key: artwork-17-blender-controls-v1
+          key: artwork-17-blender-controls-v2
           restore-keys: |
+            artwork-17-blender-controls-v1
             artwork-16-rig-import-v1
             artwork-15-test-binaries-v4
             artwork-15-test-binaries-
@@ -140,16 +141,6 @@ jobs:
           "GitHub Actions build $env:GITHUB_RUN_ID, revision $env:GITHUB_SHA" | Set-Content -LiteralPath (Join-Path $checks 'build.txt')
           "SHA-256 $digest" >> $env:GITHUB_STEP_SUMMARY
 
-      - name: Test authored skeletons, skinning, cameras, material import and FBX
-        shell: pwsh
-        run: |
-          Set-Location -LiteralPath $env:ARTWORK_ROOT
-          cargo test --release --locked --target x86_64-pc-windows-msvc -p artforge --bin 3d-artwork blender_control
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --release --locked --target x86_64-pc-windows-msvc -p poseforge-core --test humanoid
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --release --locked --target x86_64-pc-windows-msvc -p poseforge-io --test skin_import --test material_import --test fbx --test scene_cameras --test large_import
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload Windows editor and matching buildable sources
         uses: actions/upload-artifact@v4
         with:
@@ -166,7 +157,39 @@ jobs:
           path: |
             ~/.cargo/registry
             ${{ runner.temp }}/artwork-target
-          key: artwork-17-blender-controls-v1
+          key: artwork-17-blender-controls-v2
+
+  tests:
+    runs-on: windows-2022
+    needs: build
+    timeout-minutes: 90
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: 3D-Artwork-0.48.3-Stability-17-Windows-x64
+          path: ${{ runner.temp }}/s17
+      - name: Restore Windows dependencies
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ${{ runner.temp }}/artwork-target
+          key: artwork-17-blender-controls-v2
+          restore-keys: |
+            artwork-16-rig-import-v1
+            artwork-15-test-binaries-v4
+            artwork-15-test-binaries-
+      - name: Test authored skeletons, skinning, cameras, material import and FBX
+        shell: pwsh
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP "artwork-target"
+          Set-Location -LiteralPath (Join-Path $env:RUNNER_TEMP "s17/3D-Artwork")
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p artforge --bin 3d-artwork blender_control
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p poseforge-core --test humanoid
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p poseforge-io --test skin_import --test material_import --test fbx --test scene_cameras --test large_import
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   mike:
     runs-on: windows-2022

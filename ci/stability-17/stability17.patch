@@ -1,0 +1,1232 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 166d171..8602a6d 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,5 +1,10 @@
+ # 3D Artwork — изменения
+ 
++## 0.48.3 Stability 17
++
++- Дополнение Blender 1.2.0 переносит контуры контроллеров и открывает текущую позу в 3D Artwork. В этом режиме IK и драйверы рассчитывает открытый Blender.
++- Потяните гизмо выбранного контура и отпустите. Изменения костей и ключей формы применяются вместе и отменяются одним Ctrl+Z. Полученную позу можно сохранить в проект или GLB.
++
+ ## 0.48.3 Stability 16
+ 
+ - Сцены glTF/GLB со статическими мешами нулевого масштаба по всем трём осям открываются со скрытыми мешами. Имена объектов видны в отчёте импорта.
+diff --git a/START_HERE_RU.md b/START_HERE_RU.md
+index fd4b40f..3b05bde 100644
+--- a/START_HERE_RU.md
++++ b/START_HERE_RU.md
+@@ -1,5 +1,9 @@
+ # Начало работы
+ 
++**Контроллеры Auto-Rig Pro и Blender.** Установите `3D-Artwork-Blender.zip` через меню дополнений Blender «Установить с диска». Откройте исходную сцену персонажа. В меню «Файл → Экспорт → 3D Artwork» включите «Поза с контроллерами Blender», укажите `3DArtWork.exe` и сохраните GLB. Для экспорта одного персонажа выделите его меши и включите «Выбранные объекты».
++
++В открывшемся 3D Artwork выберите цветной контур, потяните стрелку перемещения или кольцо вращения и отпустите кнопку мыши. Blender вычисляет позу в исходном кадре. Оставьте исходный файл открытым на этом кадре. Ctrl+Z отменяет весь жест. Сохраните результат как `.3dart` или экспортируйте GLB. После закрытия Blender сохранённая поза и контуры доступны для просмотра. Для запечённой анимации используйте обычный экспорт с параметром «Анимация».
++
+ **Текст.** Выберите надпись и откройте «Модификаторы». К тексту можно добавить зеркало, массив, подразделение, толщину, фаску, скручивание, сужение, изгиб и волну. Вы можете менять строку, шрифт и параметры, пока стек открыт для редактирования. Если текст идёт по кривой, основой служит форма букв в текущем кадре. Применение включённого геометрического модификатора превращает надпись в меш. Ctrl+Z восстанавливает редактируемый текст и стек.
+ 
+ **UV-карты.** Выберите меш, откройте редактор UV и выберите карту в правой панели. «Копия карты» создаёт следующую карту с теми же координатами. Выделите вершины или острова и нажмите «Выровнять U», «Выровнять V», «Отразить U» или «Отразить V». Поле «Отступ островов, %» задаёт зазор при развёртке и упаковке в процентах от стороны UV-квадрата. Значение 2 означает зазор 2 %. Координаты меняются только в выбранной карте. Пометки швов общие для всех карт меша. Для ручной UV-правки надписи нажмите «Преобразовать текст в меш» прямо в окне UV.
+diff --git a/addons/blender/artforge_export/__init__.py b/addons/blender/artforge_export/__init__.py
+index 593114e..1443b90 100644
+--- a/addons/blender/artforge_export/__init__.py
++++ b/addons/blender/artforge_export/__init__.py
+@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
+ import bpy
+ from bpy.props import BoolProperty, IntProperty, StringProperty
+ from .material_check import scan
++from . import rig_controls
+ from bpy.types import AddonPreferences, Operator
+ from bpy_extras.io_utils import ExportHelper
+ 
+@@ -22,6 +23,14 @@ _BAKE_KEYED_MESHES = "artforge.bake_shape_modifiers"
+ class glTF2ExportUserExtension:
+     """Blender's glTF exporter discovers these hooks on enabled add-ons."""
+ 
++    def gather_joint_hook(self, node, bone, settings):
++        if rig_controls.EXPORT and settings.get("gltf_export_id") in (_KEEP_KEYS, _BAKE_KEYED_MESHES):
++            rig_controls.EXPORT.joint(node, bone)
++
++    def gather_node_hook(self, node, obj, settings):
++        if rig_controls.EXPORT and settings.get("gltf_export_id") in (_KEEP_KEYS, _BAKE_KEYED_MESHES):
++            rig_controls.EXPORT.mesh(node, obj)
++
+     def gather_node_mesh_hook(self, _mesh_hook, obj, settings):
+         profile = settings.get("gltf_export_id")
+         if profile not in (_KEEP_KEYS, _BAKE_KEYED_MESHES):
+@@ -45,13 +54,16 @@ class glTF2ExportUserExtension:
+ 
+ 
+ @contextmanager
+-def export_scope(scene, selected):
++def export_scope(scene, selected, omit_widgets=False):
++    if omit_widgets:
++        shapes = {b.custom_shape for obj in scene.objects if obj.type == "ARMATURE" for b in obj.pose.bones if b.custom_shape}
++        selected = (set(scene.objects) if selected is None else selected) - shapes
+     if selected is None:
+         yield {}
+         return
+     rigs = {obj.find_armature() for obj in selected if obj.type == "MESH"}
+     rigs.discard(None)
+-    if rigs.issubset(selected):
++    if not omit_widgets and rigs.issubset(selected):
+         yield {"use_selection": True}
+         return
+ 
+@@ -181,6 +193,8 @@ class ExportArtForge(Operator, ExportHelper):
+         default=False,
+     )
+     animations: BoolProperty(name="Animation", default=True)
++    pose_controls: BoolProperty(name="Pose with Blender Controls", default=False,
++        description="Open the current pose in 3D Artwork. Leave Blender open to evaluate IK and drivers")
+     open_after: BoolProperty(name="Open in 3D Artwork", default=False)
+ 
+     def draw(self, context):
+@@ -188,10 +202,13 @@ class ExportArtForge(Operator, ExportHelper):
+         column.prop(self, "selected_only")
+         check = column.operator(CheckArtForgeMaterials.bl_idname, icon="VIEWZOOM")
+         check.selected_only = self.selected_only
+-        column.prop(self, "animations")
++        column.prop(self, "pose_controls")
++        if not self.pose_controls:
++            column.prop(self, "animations")
+         column.prop(self, "bake_keyed_modifiers")
+-        column.prop(self, "open_after")
+-        if self.open_after:
++        if not self.pose_controls:
++            column.prop(self, "open_after")
++        if self.open_after or self.pose_controls:
+             column.prop(context.preferences.addons[__package__].preferences, "executable")
+ 
+     def execute(self, context):
+@@ -220,6 +237,7 @@ class ExportArtForge(Operator, ExportHelper):
+         if len(warnings) > 3:
+             self.report({"WARNING"}, tr("See all entries under Check Materials") + " · " + str(len(warnings)))
+ 
++        animations = self.animations and not self.pose_controls
+         destination = Path(bpy.path.ensure_ext(bpy.path.abspath(self.filepath), self.filename_ext)).absolute()
+         try:
+             with TemporaryDirectory(prefix=".artforge-", dir=destination.parent) as work:
+@@ -231,14 +249,16 @@ class ExportArtForge(Operator, ExportHelper):
+                     export_materials="EXPORT", export_image_format="AUTO", export_image_webp_fallback=True,
+                     export_cameras=True, export_lights=True, export_yup=True,
+                     export_skins=True, export_all_influences=True, export_morph=True,
+-                    export_apply=True, export_animations=self.animations,
+-                    export_current_frame=not self.animations, export_rest_position_armature=self.animations,
++                    export_apply=True, export_animations=animations,
++                    export_current_frame=not animations, export_rest_position_armature=animations,
+                 )
+-                if self.animations:
++                if self.pose_controls:
++                    options.update(export_def_bones=False, export_leaf_bone=False, export_armature_object_remove=False)
++                if animations:
+                     options.update(export_animation_mode="SCENE", export_frame_range=True,
+                                    export_force_sampling=True, export_bake_animation=True, export_anim_slide_to_zero=True,
+                                    export_anim_scene_split_object=False)
+-                with preserve_edit_state(context), export_scope(scene, selected) as scope:
++                with preserve_edit_state(context), export_scope(scene, selected, self.pose_controls) as scope, rig_controls.export_rig(self.pose_controls) as rig:
+                     result = bpy.ops.export_scene.gltf(**options, **scope)
+                 if "FINISHED" not in result or not complete_glb(temporary):
+                     self.report({"ERROR"}, tr("Blender could not export the scene"))
+@@ -248,16 +268,25 @@ class ExportArtForge(Operator, ExportHelper):
+             self.report({"ERROR"}, str(error))
+             return {"CANCELLED"}
+ 
+-        if self.open_after:
++        if self.open_after or self.pose_controls:
+             configured = context.preferences.addons[__package__].preferences.executable
+             program = editor_program(configured)
+             if not program:
+                 self.report({"WARNING"}, tr("GLB saved. Choose the 3D Artwork executable to open it."))
+                 return {"FINISHED"}
++            session = None
+             try:
+-                subprocess.Popen([program, str(destination)], stdin=subprocess.DEVNULL,
+-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+-            except (OSError, ValueError) as error:
++                if self.pose_controls and rig.widgets:
++                    session = rig_controls.Session(rig)
++                elif self.pose_controls:
++                    self.report({"WARNING"}, tr("No visible bone control shapes were exported"))
++                process = subprocess.Popen([program, str(destination)], stdin=subprocess.DEVNULL,
++                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=session.environment() if session else None)
++                if session:
++                    session.start(process)
++            except (OSError, RuntimeError, ValueError) as error:
++                if session:
++                    session.close()
+                 self.report({"WARNING"}, tr("GLB saved. Could not start 3D Artwork.") + " " + str(error))
+                 return {"FINISHED"}
+         self.report({"INFO"}, tr("Exported to 3D Artwork") + " · " + destination.name)
+@@ -287,6 +316,9 @@ _RU = {
+     ("*", "The active scene contains no objects"): "В активной сцене нет объектов",
+     ("*", "Bake Modifiers on Shape-Key Meshes"): "Запечь модификаторы мешей с ключами формы",
+     ("*", "Evaluate viewport modifiers on meshes with shape keys, even if the modifier removes the keys"): "Запечь видимые модификаторы, даже если из-за изменения геометрии будут потеряны ключи формы",
++    ("*", "Pose with Blender Controls"): "Поза с контроллерами Blender",
++    ("*", "Open the current pose in 3D Artwork. Leave Blender open to evaluate IK and drivers"): "Открыть текущую позу в 3D Artwork. Оставьте Blender открытым для расчёта IK и драйверов",
++    ("*", "No visible bone control shapes were exported"): "В экспортируемом скелете нет видимых контуров контроллеров",
+     ("*", "Open in 3D Artwork"): "Открыть в 3D Artwork",
+     ("*", "Choose an output file"): "Выберите выходной файл",
+     ("*", "Select objects to export"): "Выделите объекты для экспорта",
+@@ -306,6 +338,7 @@ def register():
+ 
+ 
+ def unregister():
++    rig_controls.stop_sessions()
+     bpy.types.TOPBAR_MT_file_export.remove(menu_export)
+     bpy.utils.unregister_class(ExportArtForge)
+     bpy.utils.unregister_class(CheckArtForgeMaterials)
+diff --git a/addons/blender/artforge_export/blender_manifest.toml b/addons/blender/artforge_export/blender_manifest.toml
+index 19f1aa0..0fd110f 100644
+--- a/addons/blender/artforge_export/blender_manifest.toml
++++ b/addons/blender/artforge_export/blender_manifest.toml
+@@ -1,6 +1,6 @@
+ schema_version = "1.0.0"
+ id = "artforge_export"
+-version = "1.1.0"
++version = "1.2.0"
+ name = "3D Artwork Export"
+ tagline = "Export a scene or selection as GLB for 3D Artwork"
+ maintainer = "ArtForge contributors"
+diff --git a/addons/blender/artforge_export/rig_controls.py b/addons/blender/artforge_export/rig_controls.py
+new file mode 100644
+index 0000000..ee1fd2a
+--- /dev/null
++++ b/addons/blender/artforge_export/rig_controls.py
+@@ -0,0 +1,273 @@
++# SPDX-License-Identifier: MIT
++"""Author's viewport outlines and an opt-in, local, data-only pose session."""
++from contextlib import contextmanager
++import json
++import math
++import os
++from pathlib import Path
++import tempfile
++import uuid
++
++import bpy
++from mathutils import Matrix, Vector
++
++Y_UP = Matrix(((1, 0, 0, 0), (0, 0, 1, 0), (0, -1, 0, 0), (0, 0, 0, 1)))
++EXPORT = None
++SESSIONS = []
++MAX_VERTICES = 2048
++MAX_EDGES = 4096
++
++
++def columns(m):
++    return [v for col in m.col for v in col]
++
++
++def trs(m):
++    t, r, s = m.decompose()
++    return dict(translation=list(t), rotation=[r.x, r.y, r.z, r.w], scale=list(s))
++
++
++def matrix(t):
++    from mathutils import Quaternion
++    p, q, s = t["translation"], t["rotation"], t["scale"]
++    if len(p) != 3 or len(q) != 4 or len(s) != 3 or not all(math.isfinite(v) for v in [*p, *q, *s]):
++        raise ValueError("Invalid control transform")
++    return Matrix.LocRotScale(Vector(p), Quaternion((q[3], *q[:3])).normalized(), Vector(s))
++
++
++def widget_frame(bone):
++    anchor = bone.custom_shape_transform or bone
++    size = bone.bone.length if bone.use_custom_shape_bone_size else 1.0
++    return bone.matrix.inverted_safe() @ anchor.matrix @ Matrix.LocRotScale(
++        bone.custom_shape_translation, bone.custom_shape_rotation_euler.to_quaternion(),
++        bone.custom_shape_scale_xyz * size)
++
++
++def outline_color(bone):
++    color = bone.color if bone.color.palette != "DEFAULT" else bone.bone.color
++    if color.palette == "CUSTOM":
++        return list(color.custom.normal)
++    if color.palette.startswith("THEME"):
++        return list(bpy.context.preferences.themes[0].bone_color_sets[int(color.palette[5:])-1].normal)
++    return [0.50, 0.76, 0.89]
++
++
++def channels(b):
++    return [tuple(getattr(b, key)) for key in CHANNELS]
++
++
++CHANNELS = ("location", "rotation_quaternion", "rotation_euler", "rotation_axis_angle", "scale")
++
++
++def restore(b, state):
++    for key, value in zip(CHANNELS, state):
++        if tuple(getattr(b, key)) != value:
++            setattr(b, key, value)
++
++
++def apply_delta(b, delta):
++    old = channels(b)
++    b.matrix_basis = b.matrix_basis @ delta
++    for name, locks in [("location", b.lock_location), ("scale", b.lock_scale)]:
++        value = getattr(b, name)
++        for i, locked in enumerate(locks):
++            if locked:
++                value[i] = old[CHANNELS.index(name)][i]
++    if all(b.lock_rotation) or (b.rotation_mode not in ("QUATERNION", "AXIS_ANGLE")):
++        if all(b.lock_rotation):
++            for i in (1, 2, 3):
++                setattr(b, CHANNELS[i], old[i])
++        else:
++            for i, locked in enumerate(b.lock_rotation):
++                if locked:
++                    b.rotation_euler[i] = old[2][i]
++    elif b.lock_rotations_4d:
++        key = 1 if b.rotation_mode == "QUATERNION" else 3
++        value = getattr(b, CHANNELS[key])
++        for i, locked in enumerate([b.lock_rotation_w, *b.lock_rotation]):
++            if locked:
++                value[i] = old[key][i]
++
++
++def close_matrix(a, b):
++    return max(abs(x-y) for x, y in zip(columns(a), columns(b))) < 0.000002
++
++
++class ExportRig:
++    def __init__(self):
++        self.group = uuid.uuid4().hex
++        self.bones = {}
++        self.meshes = {}
++        self.slots = {}
++        self.widgets = set()
++        self.shapes = {}
++        self.edge_count = 0
++
++    def slot(self, identity):
++        return self.slots.setdefault(identity, len(self.slots))
++
++    def outline(self, bone):
++        obj = bone.custom_shape
++        if not obj or bone.bone.hide or (bone.bone.collections and not any(c.is_visible_effectively for c in bone.bone.collections)):
++            return None
++        if obj not in self.shapes:
++            geometry = None
++            if obj.type in {"MESH", "CURVE", "FONT", "SURFACE"}:
++                evaluated = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
++                mesh = evaluated.to_mesh()
++                try:
++                    if mesh and 1 < len(mesh.vertices) <= MAX_VERTICES and 0 < len(mesh.edges) <= MAX_EDGES:
++                        geometry = (list(map(lambda v: list(v.co), mesh.vertices)),
++                                    [list(edge.vertices) for edge in mesh.edges])
++                finally:
++                    evaluated.to_mesh_clear()
++            self.shapes[obj] = geometry
++        if not self.shapes[obj]:
++            return None
++        vertices, edges = self.shapes[obj]
++        if self.edge_count + len(edges) > 160000:
++            return None
++        self.edge_count += len(edges)
++        return dict(vertices=vertices, edges=edges, color=outline_color(bone),
++                    move=not all(bone.lock_location), rotate=not all(bone.lock_rotation),
++                    scale=not all(bone.lock_scale))
++
++    def joint(self, node, b):
++        slot = self.slot((b.id_data.name, b.name))
++        self.bones[slot] = (b.id_data.name, b.name)
++        data = dict(group=self.group, slot=slot)
++        widget = self.outline(b)
++        if widget:
++            self.widgets.add(slot)
++            data.update(widget=widget, frame=columns(widget_frame(b)))
++        node.extras = dict(node.extras or {}, artworkRig=data)
++
++    def mesh(self, node, obj):
++        keys = getattr(obj.data, "shape_keys", None) if obj.type == "MESH" else None
++        names = ((getattr(node.mesh, "extras", None) or {}).get("targetNames") or []) if keys else []
++        if names:
++            slot = self.slot((obj.name, None))
++            self.meshes[slot] = (obj.name, tuple(names))
++            node.extras = dict(node.extras or {}, artworkRig=dict(group=self.group, slot=slot))
++
++    def capture(self):
++        layer = bpy.context.view_layer
++        layer.update()
++        evaluated = bpy.context.evaluated_depsgraph_get()
++        rigs = {name: bpy.data.objects[name].evaluated_get(evaluated) for name, _ in self.bones.values()}
++        transforms, frames, weights = {}, {}, {}
++        for slot, (rig, name) in self.bones.items():
++            b = rigs[rig].pose.bones[name]
++            # Blender glTF exports bone axes unchanged; the extra Y-up basis is in root joints.
++            transforms[slot] = (b.parent.matrix.inverted_safe() if b.parent else Y_UP) @ b.matrix
++            if slot in self.widgets:
++                frames[slot] = widget_frame(b)
++        for slot, (name, keys) in self.meshes.items():
++            values = bpy.data.objects[name].evaluated_get(evaluated).data.shape_keys.key_blocks
++            weights[slot] = [values[k].value for k in keys]
++        return transforms, frames, weights
++
++
++@contextmanager
++def export_rig(enabled):
++    global EXPORT
++    if not enabled:
++        yield None
++        return
++    rig = ExportRig()
++    EXPORT = rig
++    try:
++        yield rig
++    finally:
++        EXPORT = None
++
++
++class Session:
++    def __init__(self, rig):
++        self.rig = rig
++        self.work = tempfile.TemporaryDirectory(prefix="artwork-rig-" + rig.group + "-")
++        self.directory = Path(self.work.name)
++        self.scene = bpy.context.scene
++        self.layer = bpy.context.view_layer
++        self.frame = (self.scene.frame_current, self.scene.frame_subframe)
++        self.initial = self.rig.capture()[0]
++        self.process = None
++
++    def environment(self):
++        return dict(os.environ, ARTWORK_RIG_DIR=str(self.directory), ARTWORK_RIG_TOKEN=self.rig.group)
++
++    def bone(self, slot):
++        if slot not in self.rig.widgets:
++            raise ValueError("Control is no longer available")
++        rig, name = self.rig.bones[slot]
++        return bpy.data.objects[rig].pose.bones[name]
++
++    def solve(self, req):
++        if bpy.context.scene != self.scene or bpy.context.view_layer != self.layer or (
++                self.scene.frame_current, self.scene.frame_subframe) != self.frame:
++            raise ValueError("Blender scene or frame changed. Start a new pose session.")
++        if req.get("group") != self.rig.group or len(req["inputs"]) > len(self.rig.widgets):
++            raise ValueError("Invalid pose session")
++        slot = req["slot"]
++        b = self.bone(slot)
++        base = {int(i): matrix(t) for i, t in req["inputs"].items()}
++        delta = matrix(req["delta"])
++        original = {i: channels(self.bone(i)) for i in {*base, slot}}
++        try:
++            current = self.rig.capture()[0]
++            if any(not close_matrix(m, self.initial[i]) for i, m in current.items()):
++                raise ValueError("The original Blender pose changed. Export the current pose again.")
++            for i, m in base.items():
++                self.bone(i).matrix_basis = m
++            before, old_frames, old_weights = self.rig.capture()
++            apply_delta(b, delta)
++            after, frames, weights = self.rig.capture()
++            return dict(
++                input=trs(b.matrix_basis),
++                bones={i: trs(m) for i, m in after.items() if not close_matrix(m, before[i])},
++                frames={i: columns(m) for i, m in frames.items() if not close_matrix(m, old_frames[i])},
++                weights={i: w for i, w in weights.items() if any(abs(x-y) > 1e-6 for x, y in zip(w, old_weights[i]))})
++        finally:
++            for i, state in original.items():
++                restore(self.bone(i), state)
++            self.layer.update()
++
++    def poll(self):
++        if self.process is not None and self.process.poll() is not None:
++            self.close()
++            return None
++        for request in self.directory.glob("request-*.json"):
++            number = request.stem[8:]
++            if not number.isdigit() or len(number) > 20:
++                continue
++            try:
++                if request.stat().st_size > 4_000_000:
++                    raise ValueError("Oversized pose request")
++                data = self.solve(json.loads(request.read_text(encoding="utf-8")))
++            except Exception as exc:
++                data = dict(error=str(exc))
++            finally:
++                request.unlink(missing_ok=True)
++            data.update(group=self.rig.group, seq=int(number))
++            tmp = self.directory / ("reply-" + number + ".tmp")
++            tmp.write_text(json.dumps(data, allow_nan=False, separators=(",", ":")), encoding="utf-8")
++            tmp.replace(tmp.with_suffix(".json"))
++        return 0.04
++
++    def start(self, process):
++        self.process = process
++        SESSIONS.append(self)
++        self.timer = self.poll
++        bpy.app.timers.register(self.timer, first_interval=0.05)
++
++    def close(self):
++        if self in SESSIONS:
++            SESSIONS.remove(self)
++        self.work.cleanup()
++
++
++def stop_sessions():
++    for session in list(SESSIONS):
++        if bpy.app.timers.is_registered(session.timer):
++            bpy.app.timers.unregister(session.timer)
++        session.close()
+diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
+index a9d3cbc..fb78aca 100644
+--- a/crates/app/src/app.rs
++++ b/crates/app/src/app.rs
+@@ -4,6 +4,8 @@ mod viewport33_tests;
+ #[cfg(test)]
+ #[path = "performance_regression_tests.rs"]
+ mod performance_regression_tests;
++#[path = "blender_pose.rs"]
++mod blender_pose;
+ #[path = "close_recovery.rs"]
+ mod close_recovery;
+ #[path = "node_editor.rs"]
+@@ -612,6 +614,8 @@ impl Drop for Job {
+ }
+ 
+ struct App {
++    blender_link: Option<crate::rig_link::Connection>,
++    blender_pending: Option<blender_pose::Pending>,
+     procedural: modifier_controls::State,
+     nodes: node_editor::NodeEditor,
+     uv: uv_editor::UvState,
+@@ -813,7 +817,11 @@ impl App {
+     }
+ 
+     fn new(initial: Option<PathBuf>) -> Self {
+-        Self::with_project(initial, Project::demo())
++        let link=blender_pose::launcher();
++        let project=if link.is_some() && initial.is_some() { Project::default() } else { Project::demo() };
++        let mut app=Self::with_project(initial,project);
++        app.blender_link=link;
++        app
+     }
+ 
+     fn with_project(initial: Option<PathBuf>, project: Project) -> Self {
+@@ -822,6 +830,8 @@ impl App {
+         editor.selected = editor.project.nodes.iter().find(|n| n.is_joint).map(|n| n.id);
+         let saved_snapshot = editor.project.clone();
+         Self {
++            blender_link:None,
++            blender_pending:None,
+             close_recovery: Default::default(),
+             output_revision: 0,
+             material_previews: material_preview::MaterialPreviews::default(),
+@@ -1421,6 +1431,16 @@ impl App {
+         )
+     }
+     fn begin_gizmo_drag(&mut self, handle: crate::gizmo::Handle) {
++        let selection=self.object_selection();
++        if selection.iter().any(|&id|self.blender_widget(id).is_some()) {
++            if selection.len()!=1 { self.status="Выберите один контроллер Blender.".into(); return; }
++            let id=*selection.iter().next().unwrap();
++            if let Err(s)=self.blender_control_ready(id) {self.status=s.into();return;}
++            if let Some(w)=self.blender_widget(id) {
++                let allowed=match self.tool {Tool::Move=>w.translate, Tool::Rotate=>w.rotate, Tool::Scale=>w.scale, Tool::Orbit=>false};
++                if !allowed { self.status="Этот канал заблокирован в исходном риге Blender.".into();return; }
++            }
++        }
+         if self.begin_group_drag(handle) {
+             return;
+         }
+@@ -1455,7 +1475,7 @@ impl App {
+         self.editor.playing = false;
+         let mut chain = None;
+         let mut pole = world + Vec3::Z;
+-        if self.ik
++        if self.ik && self.blender_widget(id).is_none()
+             && self.tool == Tool::Move
+             && self.editor.project.node(id).is_some_and(|n| n.is_joint)
+         {
+@@ -2521,6 +2541,11 @@ impl App {
+                             );
+                             if !self.has_modal() {
+                                 self.focus_imported_character(&i.roots);
++                                if self.blender_link.as_ref().is_some_and(|link| self.editor.project.nodes.iter()
++                                    .any(|n| n.blender_rig.as_ref().is_some_and(|r| r.group==link.group && r.widget.is_some()))) {
++                                    self.tool=Tool::Move;
++                                    self.status="Выберите контур контроллера в окне просмотра.".into();
++                                }
+                             }
+                         }
+                         Err(e) => {
+@@ -4318,6 +4343,7 @@ impl App {
+                 "потяните рукоятку гизмо для изменения"
+             }
+         );
++        self.select_blender_control(id);
+     }
+     fn mouse_move(&mut self, p: [f32; 2]) {
+         let start = Instant::now();
+@@ -4589,6 +4615,8 @@ impl App {
+             }
+             Some(Drag::ModifierMask) => self.finish_mask_stroke(),
+             Some(Drag::ClothPins) => self.finish_cloth_stroke(),
++            Some(Drag::Gizmo {id, ref gesture, ..}) if self.blender_widget(id).is_some() =>
++                self.submit_blender_control(id,gesture.initial_transform()),
+             Some(Drag::Curve(drag)) => self.finish_curve_drag(drag),
+             Some(Drag::ComponentSelection(drag)) => self.finish_component_selection(drag),
+             Some(Drag::LiveParameter(_) | Drag::ModelingGrip(_) | Drag::KnifePoint(_) | Drag::LoopBatch(_) | Drag::SectionGrip(_)) => {}
+@@ -5837,6 +5865,7 @@ impl App {
+         }
+     }
+     fn tick(&mut self) {
++        self.poll_blender_control();
+         let now = Instant::now();
+         let dt = now.duration_since(self.last_tick).as_secs_f64().min(0.1);
+         self.last_tick = now;
+@@ -6374,7 +6403,7 @@ impl ApplicationHandler for App {
+                 return;
+             }
+         }
+-        let continuous = self.dialog.as_ref().is_some_and(|d|d.scanning() || d.submit.is_some())
++        let continuous = self.blender_pending.is_some() || self.dialog.as_ref().is_some_and(|d|d.scanning() || d.submit.is_some())
+             || self.editor.playing
+             || self.fx_preview_active()
+             || self.video_preview.is_pending()
+diff --git a/crates/app/src/blender_pose.rs b/crates/app/src/blender_pose.rs
+new file mode 100644
+index 0000000..2ca099d
+--- /dev/null
++++ b/crates/app/src/blender_pose.rs
+@@ -0,0 +1,81 @@
++use super::*;
++use crate::rig_link::{self, Answer, Connection};
++
++pub(super) struct Pending {
++    id: u64,
++    group: String,
++    revision: u64,
++    receiver: mpsc::Receiver<Result<Answer,String>>,
++}
++
++impl App {
++    pub(super) fn blender_widget(&self, id: u64) -> Option<&poseforge_core::ControlOutline> {
++        self.editor.project.node(id)?.blender_rig.as_ref()?.widget.as_deref()
++    }
++
++    pub(super) fn blender_control_ready(&self, id:u64) -> Result<(), &'static str> {
++        let r=self.editor.project.node(id).and_then(|n|n.blender_rig.as_ref()).ok_or(rig_link::OFFLINE)?;
++        if self.blender_link.as_ref().is_none_or(|link|link.group!=r.group) { return Err(rig_link::OFFLINE); }
++        if self.blender_pending.is_some() { return Err("Blender рассчитывает предыдущую позу."); }
++        if !matches!(self.editor.mode, EditorMode::Scene|EditorMode::Pose) || self.editor.has_staged() {
++            return Err("Для работы с контроллерами Blender выберите режим сцены или позы.");
++        }
++        Ok(())
++    }
++
++    pub(super) fn select_blender_control(&mut self, id:u64) {
++        let Some(w)=self.blender_widget(id) else { return };
++        let ok=match self.tool { Tool::Move=>w.translate, Tool::Rotate=>w.rotate, Tool::Scale=>w.scale, Tool::Orbit=>false };
++        if !ok {
++            self.tool=if w.translate {Tool::Move} else if w.rotate {Tool::Rotate} else if w.scale {Tool::Scale} else {Tool::Orbit};
++        }
++        self.status=match self.blender_control_ready(id) {
++            Ok(())=>"Потяните ручку гизмо и отпустите, чтобы Blender рассчитал позу.".into(),
++            Err(s)=>s.into(),
++        };
++    }
++
++    pub(super) fn submit_blender_control(&mut self, id:u64, start:Transform) {
++        let end=self.editor.project.node(id).map(|n|n.transform).unwrap_or(start);
++        self.editor.cancel_edit();
++        self.update_dirty();
++        if start==end {return;}
++        if let Err(s)=self.blender_control_ready(id) { self.status=s.into(); return; }
++        let link=self.blender_link.as_ref().unwrap().clone();
++        let delta=Transform::from_matrix(start.matrix().inverse()*end.matrix());
++        let request=match link.request(&self.editor.project,id,delta) {
++            Ok(r)=>r, Err(e)=>{self.status=e;return;}
++        };
++        let (sender,receiver)=mpsc::channel();
++        let group=link.group.clone();
++        let spawn=std::thread::Builder::new().name("blender-pose".into()).spawn(move|| {
++            let _=sender.send(link.solve(&request));
++        });
++        if let Err(e)=spawn { self.status=e.to_string();return; }
++        self.blender_pending=Some(Pending {id,group,revision:self.output_revision,receiver});
++        self.status="Blender рассчитывает позу…".into();
++        self.redraw();
++    }
++
++    pub(super) fn poll_blender_control(&mut self) {
++        let Some(p)=self.blender_pending.as_ref() else {return};
++        let answer=match p.receiver.try_recv() {
++            Ok(v)=>v, Err(mpsc::TryRecvError::Empty)=>return,
++            Err(mpsc::TryRecvError::Disconnected)=>Err("Связь с Blender прервана.".into()),
++        };
++        let p=self.blender_pending.take().unwrap();
++        if self.output_revision!=p.revision || self.editor.has_active_edit() || self.job.is_some()
++            || !matches!(self.editor.mode,EditorMode::Scene|EditorMode::Pose) {
++            self.status="Сцена изменилась во время расчёта. Повторите движение контроллера.".into();
++            return;
++        }
++        let result=answer.and_then(|a| rig_link::apply(&mut self.editor,&p.group,p.id,a));
++        if self.result(result).is_some() {
++            self.invalidate();
++            self.status="Поза из Blender применена. Ctrl+Z отменяет движение целиком.".into();
++        }
++        self.redraw();
++    }
++}
++
++pub(super) fn launcher() -> Option<Connection> { Connection::from_launcher() }
+diff --git a/crates/app/src/bones.rs b/crates/app/src/bones.rs
+index 797ec10..a58ef57 100644
+--- a/crates/app/src/bones.rs
++++ b/crates/app/src/bones.rs
+@@ -85,7 +85,15 @@ impl JointControl {
+     }
+ }
+ 
++struct Widget {
++    id: NodeId,
++    color: [f32; 3],
++    locked: bool,
++    lines: Vec<(Vec2, Vec2, f32)>,
++}
++
+ pub struct BoneOverlay {
++    widgets: Vec<Widget>,
+     viewport: [f32; 4],
+     bones: Vec<Bone>,
+     joints: Vec<JointControl>,
+@@ -99,6 +107,7 @@ impl BoneOverlay {
+         viewport: [f32; 4],
+     ) -> Self {
+         let mut result = Self {
++            widgets: Vec::new(),
+             viewport,
+             bones: Vec::new(),
+             joints: Vec::new(),
+@@ -115,7 +124,27 @@ impl BoneOverlay {
+         let parents_with_children: BTreeSet<_> = joint_parents.values().filter_map(|id| *id).collect();
+         let visible_ids = project.visible_node_ids(false);
+         let selectable_ids = project.selectable_node_ids();
+-        for child in project.nodes.iter().filter(|n| n.is_joint) {
++        let control_groups: BTreeSet<_> = project.nodes.iter().filter_map(|n| {
++            let r = n.blender_rig.as_ref()?;
++            r.widget.as_ref().map(|_| r.group.as_str())
++        }).collect();
++        let skeleton_joint = |n: &&Node| n.is_joint && !n.blender_rig.as_ref()
++            .is_some_and(|r| control_groups.contains(r.group.as_str()));
++        for n in &project.nodes {
++            let Some(rig) = &n.blender_rig else { continue };
++            let (Some(w), Some(frame), Some(world)) = (&rig.widget, rig.frame, evaluated.global.get(&n.id)) else { continue };
++            if !visible_ids.contains(&n.id) { continue; }
++            let clip = matrix * *world * frame;
++            let lines = w.edges.iter().filter_map(|&[a,b]| {
++                let (p,q,z) = project_segment(clip, viewport, *w.vertices.get(a as usize)?, *w.vertices.get(b as usize)?)?;
++                let (p,q) = clip_segment(p,q,viewport)?;
++                (p.distance_squared(q) > 0.01).then_some((p,q,z))
++            }).collect::<Vec<_>>();
++            if !lines.is_empty() {
++                result.widgets.push(Widget { id:n.id, color:w.color, locked:!selectable_ids.contains(&n.id), lines });
++            }
++        }
++        for child in project.nodes.iter().filter(skeleton_joint) {
+             if !visible_ids.contains(&child.id) {
+                 continue;
+             }
+@@ -151,7 +180,7 @@ impl BoneOverlay {
+                 }
+             }
+         }
+-        for joint in project.nodes.iter().filter(|n| n.is_joint) {
++        for joint in project.nodes.iter().filter(skeleton_joint) {
+             if !visible_ids.contains(&joint.id) { continue; }
+             let Some(global) = evaluated.global.get(&joint.id) else {
+                 continue;
+@@ -192,6 +221,13 @@ impl BoneOverlay {
+             return None;
+         }
+         let point = Vec2::from_array(pointer);
++        let widget = self.widgets.iter().filter(|w| !w.locked).flat_map(|w| {
++            w.lines.iter().filter_map(move |&(a,b,z)| {
++                let d = shape::distance_to_segment(point,a,b);
++                (d <= 5.).then_some((d,z,w.id))
++            })
++        }).min_by(|a,b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
++        if let Some((_,_,id)) = widget { return Some(id); }
+         let joint = self
+             .joints
+             .iter()
+@@ -229,6 +265,16 @@ impl BoneOverlay {
+     }
+     pub fn draw_selected(&self, ui: &mut Ui, selected: &BTreeSet<NodeId>, hovered: Option<NodeId>) {
+         let palette = ui.palette();
++        for selected_pass in [false, true] {
++            for w in &self.widgets {
++                let active = selected.contains(&w.id) || hovered == Some(w.id);
++                if active != selected_pass { continue; }
++                let color = display_color(&palette, w.locked, active, Some(w.color));
++                for &(a,b,_) in &w.lines {
++                    stroke_segment(ui,a,b,if active { 2.5 } else { 1.4 },color,self.viewport);
++                }
++            }
++        }
+         // Selected connections remain above other chains; endpoints retain their own selection.
+         for active_pass in [false, true] {
+             for bone in &self.bones {
+diff --git a/crates/app/src/cli.rs b/crates/app/src/cli.rs
+index cf40197..76e3219 100644
+--- a/crates/app/src/cli.rs
++++ b/crates/app/src/cli.rs
+@@ -21,6 +21,7 @@ const HELP: &str = concat!(
+   --validate FILE
+   --check-shaders
+   --import-report MODEL
++  --rig-pose INPUT CONTROL move|rotate X Y Z OUTPUT.3dart
+   --rig-report RIG.txt [INPUT|demo]
+   --detect-skeleton INPUT|demo [ROOT_ID]
+   --demo OUTPUT.3dart
+@@ -107,6 +108,26 @@ fn run_command(args: &[String]) -> Result<bool, String> {
+             poseforge_render::validate_shaders()?;
+             message!("Шейдеры сцены, FX, интерфейса и частиц корректны. GPU не использовался.");
+         }
++        "--rig-pose" => {
++            exact_len(args,8)?;
++            let project=load_input(&args[1])?;
++            let connection=crate::rig_link::Connection::from_launcher().ok_or(crate::rig_link::OFFLINE)?;
++            let ids:Vec<_>=project.nodes.iter().filter(|n| n.name==args[2] && n.blender_rig.as_ref()
++                .is_some_and(|r| r.group==connection.group && r.widget.is_some())).map(|n| n.id).collect();
++            let [id]=ids.as_slice() else { return Err("Выберите контроллер Blender с уникальным именем.".into()) };
++            let xyz:Vec<f32>=args[4..7].iter().map(|s|s.parse::<f32>().map_err(err)).collect::<Result<_,_>>()?;
++            let delta=match args[3].as_str() {
++                "move"=>poseforge_core::Transform::from_translation(glam::Vec3::new(xyz[0],xyz[1],xyz[2])),
++                "rotate"=>poseforge_core::Transform {rotation:glam::Quat::from_euler(glam::EulerRot::ZYX,xyz[2],xyz[1],xyz[0]),..Default::default()},
++                _=>return Err("Укажите move или rotate.".into()),
++            };
++            let answer=connection.solve(&connection.request(&project,*id,delta)?)?;
++            let count=answer.bones.len();
++            let mut editor=poseforge_core::Editor::new(project);
++            crate::rig_link::apply(&mut editor,&connection.group,*id,answer)?;
++            poseforge_io::save_project(&editor.project,&args[7]).map_err(err)?;
++            println!("{}",json!({"control":args[2],"bones":count}));
++        }
+         "--import-report" => {
+             exact_len(args, 2)?;
+             let imported = poseforge_io::import_model(&args[1]).map_err(err)?;
+diff --git a/crates/app/src/gizmo.rs b/crates/app/src/gizmo.rs
+index 7450123..38ec833 100644
+--- a/crates/app/src/gizmo.rs
++++ b/crates/app/src/gizmo.rs
+@@ -682,6 +682,8 @@ impl GizmoDrag {
+         })
+     }
+ 
++    pub fn initial_transform(&self) -> Transform { self.start }
++
+     pub fn retarget_translation(&self,target:Vec3)->(Transform,Vec3) {
+         let mut delta=target-self.gizmo.origin;
+         if let Handle::Axis(axis)=self.handle {let direction=self.gizmo.axes[axis];delta=direction*delta.dot(direction);}
+diff --git a/crates/app/src/locale/english.rs b/crates/app/src/locale/english.rs
+index ffde334..db04686 100644
+--- a/crates/app/src/locale/english.rs
++++ b/crates/app/src/locale/english.rs
+@@ -1,5 +1,23 @@
+ //! English workspace text. Numbered slots preserve dynamic values and their order.
+ pub(super) static LABELS: &[(&str, &str)] = &[
++    ("Для редактирования откройте модель из Blender с опцией «Поза с контроллерами Blender».", "To edit this control, open the model from Blender with Pose with Blender Controls enabled."),
++    ("Blender рассчитывает предыдущую позу.", "Blender is still evaluating the previous pose."),
++    ("Для работы с контроллерами Blender выберите режим сцены или позы.", "Choose Scene or Pose mode to use Blender controls."),
++    ("Потяните ручку гизмо и отпустите, чтобы Blender рассчитал позу.", "Drag the gizmo and release to evaluate the pose in Blender."),
++    ("Blender рассчитывает позу…", "Evaluating the pose in Blender…"),
++    ("Поза из Blender применена. Ctrl+Z отменяет движение целиком.", "Blender pose applied. Ctrl+Z undoes the entire movement."),
++    ("Выберите контур контроллера в окне просмотра.", "Select a control outline in the viewport."),
++    ("Этот канал заблокирован в исходном риге Blender.", "This channel is locked in the Blender source rig."),
++    ("Выберите один контроллер Blender.", "Select one Blender control."),
++    ("Связь с Blender прервана.", "The connection to Blender was interrupted."),
++    ("Сцена изменилась во время расчёта. Повторите движение контроллера.", "The scene changed during evaluation. Repeat the control movement."),
++    ("Поза с контроллерами Blender", "Pose with Blender Controls"),
++    ("Контроллер заблокирован или задана некорректная трансформация.", "The control is locked or its transform is invalid."),
++    ("В сцене две копии одного рига. Откройте позу в отдельном окне.", "Two copies of the same rig are present. Open the pose in its own window."),
++    ("Исходная сцена, кадр или поза в Blender изменились. Снова экспортируйте текущую позу.", "The source scene, frame or pose changed in Blender. Export the current pose again."),
++    ("Изменённая кость заблокирована или больше не соответствует скелету Blender.", "A driven joint is locked or no longer matches the Blender skeleton."),
++    ("Ключи формы изменились с момента экспорта из Blender.", "The shape keys changed since the Blender export."),
++    ("Структура рига изменилась. Снова откройте текущую позу из Blender.", "The rig structure changed. Reopen the current pose from Blender."),
+     ("Auto-Rig Pro: деформирующая кость с ненулевыми весами в выбранном скелете", "Auto-Rig Pro: deform bone with nonzero weights in the selected skeleton"),
+     ("Для ручной правки UV преобразуйте текст в меш", "Convert text to a mesh to edit its UVs manually"),
+     ("UV-карта недоступна", "This UV map is unavailable"),
+diff --git a/crates/app/src/main.rs b/crates/app/src/main.rs
+index 5dadcc3..94ff38d 100644
+--- a/crates/app/src/main.rs
++++ b/crates/app/src/main.rs
+@@ -4,6 +4,7 @@ mod animation_overlay;
+ mod animation_timeline;
+ mod app;
+ mod bones;
++mod rig_link;
+ mod chrome;
+ mod cli;
+ mod color_picker;
+diff --git a/crates/app/src/rig_link.rs b/crates/app/src/rig_link.rs
+new file mode 100644
+index 0000000..eb66424
+--- /dev/null
++++ b/crates/app/src/rig_link.rs
+@@ -0,0 +1,145 @@
++//! An explicitly launched Blender session answers one pose edit at a time.
++//! No path or executable is taken from an imported model.
++use glam::Mat4;
++use poseforge_core::{Editor, NodeId, Project, Transform};
++use serde::{Deserialize, Serialize};
++use std::{
++    collections::{BTreeMap, BTreeSet}, fs, io::{Read, Write}, path::PathBuf, thread,
++    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
++};
++
++#[cfg(test)]
++#[path = "rig_link_tests.rs"]
++mod tests;
++
++pub(crate) const OFFLINE: &str = "Для редактирования откройте модель из Blender с опцией «Поза с контроллерами Blender».";
++#[derive(Clone)]
++pub(crate) struct Connection { directory: PathBuf, pub group: String }
++
++#[derive(Serialize)]
++pub(crate) struct Request {
++    group: String,
++    seq: u64,
++    pub slot: u32,
++    delta: Transform,
++    inputs: BTreeMap<u32, Transform>,
++}
++
++#[derive(Deserialize, Default)]
++pub(crate) struct Answer {
++    group: String, seq: u64,
++    #[serde(default)] error: Option<String>,
++    input: Option<Transform>,
++    #[serde(default)] pub bones: BTreeMap<u32, Transform>,
++    #[serde(default)] frames: BTreeMap<u32, Mat4>,
++    #[serde(default)] weights: BTreeMap<u32, Vec<f32>>,
++}
++
++impl Connection {
++    pub fn from_launcher() -> Option<Self> {
++        let group = std::env::var("ARTWORK_RIG_TOKEN").ok()?;
++        if group.len()!=32 || !group.bytes().all(|c| c.is_ascii_hexdigit()) { return None; }
++        let directory = fs::canonicalize(std::env::var_os("ARTWORK_RIG_DIR")?).ok()?;
++        let temp = fs::canonicalize(std::env::temp_dir()).ok()?;
++        if directory.parent()? != temp || !directory.file_name()?.to_str()?.starts_with(&format!("artwork-rig-{group}-")) { return None; }
++        Some(Self { directory, group })
++    }
++
++    pub fn request(&self, p: &Project, id: NodeId, delta: Transform) -> Result<Request,String> {
++        let rig = p.node(id).and_then(|n| n.blender_rig.as_ref()).filter(|r| r.group==self.group && r.widget.is_some())
++            .ok_or(OFFLINE)?;
++        if !delta.is_valid() || p.node_locked(id) { return Err("Контроллер заблокирован или задана некорректная трансформация.".into()); }
++        let mut inputs = BTreeMap::new();
++        let mut joints = BTreeSet::new();
++        for n in p.nodes.iter().filter(|n| n.is_joint) {
++            let Some(r) = n.blender_rig.as_ref().filter(|r| r.group==self.group) else { continue };
++            if !joints.insert(r.slot) { return Err("В сцене две копии одного рига. Откройте позу в отдельном окне.".into()); }
++            if let Some(input) = r.input { inputs.insert(r.slot,input); }
++        }
++        let seq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_micros() as u64;
++        Ok(Request { group:self.group.clone(), seq, slot:rig.slot, delta, inputs })
++    }
++
++    /// Called off the window thread; requests and replies appear by atomic rename.
++    pub fn solve(&self, req: &Request) -> Result<Answer,String> {
++        let stem = format!("request-{}",req.seq);
++        let temp = self.directory.join(format!("{stem}.tmp"));
++        let request_path = self.directory.join(format!("{stem}.json"));
++        let reply = self.directory.join(format!("reply-{}.json",req.seq));
++        let result = (|| {
++            let mut file = fs::OpenOptions::new().create_new(true).write(true).open(&temp)?;
++            serde_json::to_writer(&mut file,req)?;
++            file.flush()?;
++            drop(file);
++            fs::rename(&temp,&request_path)?;
++            let start = Instant::now();
++            let input = loop {
++                match fs::File::open(&reply) {
++                    Ok(f) => break f,
++                    Err(e) if e.kind()==std::io::ErrorKind::NotFound && start.elapsed()<Duration::from_secs(12) && self.directory.is_dir() => {
++                        thread::sleep(Duration::from_millis(32));
++                    }
++                    Err(_) => return Err(std::io::Error::other("Blender не ответил. Проверьте окно Blender или заново откройте сеанс.")),
++                }
++            };
++            let mut data = Vec::new();
++            input.take(16*1024*1024+1).read_to_end(&mut data)?;
++            if data.len()>16*1024*1024 { return Err(std::io::Error::other("Слишком большой ответ Blender")); }
++            let answer: Answer = serde_json::from_slice(&data)?;
++            if answer.group!=req.group || answer.seq!=req.seq { return Err(std::io::Error::other("Ответ другого сеанса Blender")); }
++            Ok(answer)
++        })();
++        for path in [&temp,&request_path,&reply] { let _ = fs::remove_file(path); }
++        let answer=result.map_err(|e|format!("Контроллер Blender · {e}"))?;
++        if let Some(e)=&answer.error {
++            return Err(match e.as_str() {
++                "Blender scene or frame changed. Start a new pose session." |
++                "The original Blender pose changed. Export the current pose again." =>
++                    "Исходная сцена, кадр или поза в Blender изменились. Снова экспортируйте текущую позу.".into(),
++                _ => format!("Контроллер Blender · {e}"),
++            });
++        }
++        Ok(answer)
++    }
++}
++
++/// Apply all driven joints and morph primitives in one undoable edit.
++pub(crate) fn apply(editor:&mut Editor, group:&str, selected:NodeId, answer:Answer) -> Result<(),String> {
++    let input=answer.input.filter(|t|t.is_valid()).ok_or("Blender вернул некорректную позу")?;
++    let mut matched_bones=BTreeSet::new();
++    let mut matched_frames=BTreeSet::new();
++    let mut matched_weights=BTreeSet::new();
++    for n in &editor.project.nodes {
++        let Some(r)=n.blender_rig.as_ref().filter(|r|r.group==group) else {continue};
++        if let Some(t)=answer.bones.get(&r.slot) {
++            if !n.is_joint || !t.is_valid() || !matched_bones.insert(r.slot) || editor.project.node_locked(n.id) {
++                return Err("Изменённая кость заблокирована или больше не соответствует скелету Blender.".into());
++            }
++        }
++        if let Some(m)=answer.frames.get(&r.slot) {
++            if r.widget.is_none() || !m.is_finite() { return Err("Некорректный контур Blender".into()); }
++            matched_frames.insert(r.slot);
++        }
++        if let Some(weights)=answer.weights.get(&r.slot).filter(|_|n.mesh.is_some()) {
++            if n.morph_weights.len()!=weights.len() || !weights.iter().all(|w|w.is_finite()) || editor.project.node_locked(n.id) {
++                return Err("Ключи формы изменились с момента экспорта из Blender.".into());
++            }
++            matched_weights.insert(r.slot);
++        }
++    }
++    if matched_bones.len()!=answer.bones.len() || matched_frames.len()!=answer.frames.len() || matched_weights.len()!=answer.weights.len()
++        || editor.project.node(selected).and_then(|n|n.blender_rig.as_ref()).is_none_or(|r|r.group!=group || r.widget.is_none()) {
++        return Err("Структура рига изменилась. Снова откройте текущую позу из Blender.".into());
++    }
++    editor.transact("Поза с контроллерами Blender", |project| {
++        for node in &mut project.nodes {
++            let Some(r)=node.blender_rig.as_mut().filter(|r|r.group==group) else {continue};
++            if node.id==selected { r.input=Some(input); }
++            if let Some(t)=answer.bones.get(&r.slot) { node.transform=*t; }
++            if let Some(frame)=answer.frames.get(&r.slot) { r.frame=Some(*frame); }
++            if node.mesh.is_some() {
++                if let Some(weights)=answer.weights.get(&r.slot) { node.morph_weights.clone_from(weights); }
++            }
++        }
++    }).map_err(|e|e.to_string())
++}
+diff --git a/crates/app/src/rig_link_tests.rs b/crates/app/src/rig_link_tests.rs
+new file mode 100644
+index 0000000..e50f804
+--- /dev/null
++++ b/crates/app/src/rig_link_tests.rs
+@@ -0,0 +1,56 @@
++use super::*;
++use glam::{Vec3,Vec2};
++use poseforge_core::{BlenderRigSource,ControlOutline,Node};
++use std::sync::Arc;
++use poseforge_render::View;
++const GROUP:&str="0123456789abcdef0123456789abcdef";
++
++fn rig() -> Project {
++    let mut handle=Node::new(1,"Handle");
++    handle.is_joint=true;
++    handle.blender_rig=Some(BlenderRigSource {group:GROUP.into(),slot:0,
++        widget:Some(Arc::new(ControlOutline {vertices:vec![-Vec3::X,Vec3::X],edges:vec![[0,1]],
++            color:[0.,0.8,1.],translate:true,rotate:true,scale:false})),
++        frame:Some(Mat4::from_translation(Vec3::Y)),input:None});
++    let mut driven=Node::new(2,"Driven");
++    driven.is_joint=true;
++    driven.blender_rig=Some(BlenderRigSource {group:GROUP.into(),slot:1,widget:None,frame:None,input:None});
++    Project {nodes:vec![handle,driven],..Default::default()}
++}
++
++fn solved() -> Answer {
++    let motion=Transform::from_translation(Vec3::X);
++    Answer {input:Some(motion), bones:BTreeMap::from([(0,motion),(1,motion)]), ..Default::default()}
++}
++
++#[test]
++fn blender_control_atomic_undo_restores_driven_joints_and_channel_basis() {
++    let mut e=Editor::new(rig());
++    let original=e.project.clone();
++    apply(&mut e,GROUP,1,solved()).unwrap();
++    let after=e.project.clone();
++    assert_eq!(after.node(2).unwrap().transform.translation,Vec3::X);
++    assert!(after.node(1).unwrap().blender_rig.as_ref().unwrap().input.is_some());
++    assert!(e.undo());
++    assert_eq!(e.project,original);
++    assert!(e.redo());
++    assert_eq!(e.project,after);
++    let mut bad=solved();
++    bad.bones.insert(501,Transform::default());
++    assert!(apply(&mut e,GROUP,1,bad).is_err());
++    assert_eq!(e.project,after);
++}
++
++#[test]
++fn blender_control_hit_matches_offset_outline_and_respects_locked_nodes() {
++    let mut p=rig();
++    let v=View {eye: Vec3::new(0.,0.,5.),target:Vec3::ZERO,viewport:[0.,0.,500.,500.],
++        orthographic:Some(2.),..Default::default()};
++    let (a,b,_)=crate::bones::project_segment(v.view_projection(),v.viewport,-Vec3::X+Vec3::Y,Vec3::X+Vec3::Y).unwrap();
++    let point=a.lerp(b,0.27);
++    let pick=|p:&Project,at:Vec2|crate::bones::BoneOverlay::new(p,&p.evaluated(None,0.).unwrap(),&v,v.viewport).hit(at.to_array());
++    assert_eq!(pick(&p,point),Some(1));
++    assert_eq!(pick(&p,Vec2::splat(250.)),None);
++    p.node_mut(1).unwrap().locked=true;
++    assert_eq!(pick(&p,point),None);
++}
+diff --git a/crates/core/src/blender_controls.rs b/crates/core/src/blender_controls.rs
+new file mode 100644
+index 0000000..3a14a57
+--- /dev/null
++++ b/crates/core/src/blender_controls.rs
+@@ -0,0 +1,44 @@
++//! Optional editor-only metadata for Blender pose controls. Slots are local to one export.
++use crate::Transform;
++use glam::{Mat4, Vec3};
++use serde::{Deserialize, Serialize};
++use std::sync::Arc;
++
++#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
++pub struct ControlOutline {
++    pub vertices: Vec<Vec3>,
++    pub edges: Vec<[u16; 2]>,
++    pub color: [f32; 3],
++    #[serde(rename = "move")]
++    pub translate: bool,
++    pub rotate: bool,
++    pub scale: bool,
++}
++
++#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
++pub struct BlenderRigSource {
++    pub group: String,
++    pub slot: u32,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub widget: Option<Arc<ControlOutline>>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub frame: Option<Mat4>,
++    /// Blender channel basis from the last solved gesture, included in normal Undo snapshots.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub input: Option<Transform>,
++}
++
++impl BlenderRigSource {
++    pub fn valid(&self) -> bool {
++        self.group.len() == 32 && self.group.bytes().all(|b| b.is_ascii_hexdigit())
++            && self.input.is_none_or(|t| t.is_valid())
++            && self.frame.is_some() == self.widget.is_some()
++            && self.frame.is_none_or(|m| m.is_finite())
++            && self.widget.as_ref().is_none_or(|w| {
++                (2..=2048).contains(&w.vertices.len()) && (1..=4096).contains(&w.edges.len())
++                    && w.vertices.iter().all(|v| v.is_finite())
++                    && w.edges.iter().flatten().all(|&i| (i as usize) < w.vertices.len())
++                    && w.color.iter().all(|c| (0.0..=1.0).contains(c))
++            })
++    }
++}
+diff --git a/crates/core/src/document.rs b/crates/core/src/document.rs
+index 9000b41..9a7f883 100644
+--- a/crates/core/src/document.rs
++++ b/crates/core/src/document.rs
+@@ -150,6 +150,8 @@ pub struct Node {
+     pub is_joint: bool,
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub bone_display: Option<crate::BoneDisplay>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub blender_rig: Option<crate::BlenderRigSource>,
+     /// Optional local endpoint for display and automatic weights of authored bones.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub bone_tip: Option<Vec3>,
+@@ -194,6 +196,7 @@ impl Node {
+             locked: false,
+             is_joint: false,
+             bone_display: None,
++            blender_rig: None,
+             bone_tip: None,
+         }
+     }
+@@ -1099,6 +1102,9 @@ impl Project {
+             }
+             if let Some(pins) = &n.cloth_pins { pins.validate()?; }
+             if let Some(seams) = &n.cloth_seams { seams.validate()?; }
++            if n.blender_rig.as_ref().is_some_and(|r| !r.valid() || (r.widget.is_some() && !n.is_joint)) {
++                return Err(invalid("Некорректный контур контроллера Blender"));
++            }
+             if n.bone_display.is_some_and(|display| !display.is_valid()) {
+                 return Err(invalid("Цвет кости и сустава должен быть конечным sRGB 0–1"));
+             }
+diff --git a/crates/core/src/lib.rs b/crates/core/src/lib.rs
+index c91cbbd..ff60251 100644
+--- a/crates/core/src/lib.rs
++++ b/crates/core/src/lib.rs
+@@ -30,6 +30,8 @@ pub mod studio;
+ pub use studio::*;
+ mod demo;
+ mod bone_display;
++mod blender_controls;
++pub use blender_controls::{BlenderRigSource, ControlOutline};
+ mod modifiers;
+ pub mod modifier_tree;
+ mod array_selection;
+diff --git a/crates/io/src/glb.rs b/crates/io/src/glb.rs
+index 71ba0d4..9e3e68c 100644
+--- a/crates/io/src/glb.rs
++++ b/crates/io/src/glb.rs
+@@ -366,6 +366,9 @@ pub fn export_glb_at(
+         check(cancel)?;
+         let t = scene.local.get(&n.id).unwrap_or(&n.transform);
+         let mut item = json!({"name":n.name,"translation":t.translation.to_array(),"rotation":t.rotation.normalize().to_array(),"scale":t.scale.to_array()});
++        if let Some(rig) = &n.blender_rig {
++            item["extras"]["artworkRig"] = json!(rig);
++        }
+         if let Some(frame) = path_frames.get(&n.id) {
+             path_nodes.push((i, *frame));
+         } else if let Some(parent) = n.parent {
+diff --git a/crates/io/src/import.rs b/crates/io/src/import.rs
+index 424ae3d..b591c67 100644
+--- a/crates/io/src/import.rs
++++ b/crates/io/src/import.rs
+@@ -23,6 +23,8 @@ pub struct ImportReport {
+     pub meshes: usize,
+     pub materials: usize,
+     pub joints: usize,
++    #[serde(default)]
++    pub rig_controls: usize,
+     pub clips: usize,
+     pub textures: usize,
+     #[serde(default)]
+@@ -683,6 +685,7 @@ pub(crate) fn import_gltf_document(
+         .filter(|channel| channel.target().property() == gltf::animation::Property::Scale)
+         .map(|channel| channel.target().node().index()).collect();
+     let mut collapsed_names = Vec::new();
++    let mut widget_edges = 0usize;
+     let mut morph_nodes: BTreeMap<usize, Vec<u64>> = BTreeMap::new();
+     for source in doc.nodes() {
+         check()?;
+@@ -731,6 +734,20 @@ pub(crate) fn import_gltf_document(
+         node.parent = parents.get(&source.index()).map(|i| *i as u64 + 1);
+         node.transform = transform;
+         node.is_joint = joint_ids.contains(&id);
++        #[derive(Deserialize)]
++        struct Extras { #[serde(rename = "artworkRig", default)] rig: Option<poseforge_core::BlenderRigSource> }
++        if let Some(raw) = source.extras().as_ref() {
++            if let Ok(Extras { rig: Some(rig) }) = serde_json::from_str::<Extras>(raw.get()) {
++                if !rig.valid() { return invalid("Некорректный контур контроллера Blender"); }
++                if let Some(widget) = &rig.widget {
++                    widget_edges += widget.edges.len();
++                    if widget_edges > 320_000 { return invalid("Слишком много рёбер контроллеров Blender"); }
++                    report.rig_controls += 1;
++                    node.is_joint = true;
++                }
++                node.blender_rig = Some(rig);
++            }
++        }
+         let skin = if let Some(skin) = source.skin() {
+             let joints: Vec<_> = skin.joints().map(|j| j.index() as u64 + 1).collect();
+             let inverse_bind_matrices = skin
+@@ -771,6 +788,7 @@ pub(crate) fn import_gltf_document(
+                     let child_id = alloc();
+                     let mut child = Node::new(child_id, format!("{} / {}", node.name, index + 1));
+                     child.parent = Some(id);
++                    child.blender_rig = node.blender_rig.clone().filter(|r| r.widget.is_none() && !node.is_joint);
+                     child.mesh = Some(mesh_id);
+                     child.skin = skin.clone();
+                     child.morph_weights = weights.clone();

@@ -1,0 +1,207 @@
+name: Stability 17 Blender controls and Windows package
+on:
+  push:
+    branches:
+      - codex/stability-17-blender-rig-controls
+    paths: ['.github/workflows/stability-17-windows.yml', 'ci/stability-17/stability17.patch', 'ci/stability-17/native_check.py']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare the verified Stability 6 source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $inputDir = Join-Path $env:GITHUB_WORKSPACE 'ci/stability-6'
+          $archive = Join-Path $inputDir '3D-Artwork-0.48.3-Stability-6-source.tar.xz'
+          $expected = '391a81583464f397f490a21a989c63dc846283ae0deb77bf16d0b59e3e46452b'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+            throw 'The downloaded source archive did not match its verified digest.'
+          }
+          $package = Join-Path $env:RUNNER_TEMP 'artwork-package'
+          $root = Join-Path $package '3D-Artwork'
+          New-Item -ItemType Directory -Path $package | Out-Null
+          python -m tarfile -e $archive $package
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Location -LiteralPath $root
+          git -c core.autocrlf=false apply --whitespace=nowarn (Join-Path $inputDir 'windows.patch')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -c core.autocrlf=false apply --whitespace=nowarn (Join-Path $inputDir 'blender/blender.patch')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $fixtures = Join-Path $root 'crates/io/tests/fixtures'
+          Copy-Item (Join-Path $inputDir 'blender/blender-*-uv.glb') $fixtures
+          git -c core.autocrlf=false apply --whitespace=nowarn (Join-Path $env:GITHUB_WORKSPACE 'ci/stability-7/stability7.patch')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -c core.autocrlf=false apply --whitespace=nowarn (Join-Path $env:GITHUB_WORKSPACE 'ci/stability-8/stability8.patch')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -c core.autocrlf=false apply --whitespace=nowarn (Join-Path $env:GITHUB_WORKSPACE 'ci/stability-9/stability9.patch')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -c core.autocrlf=false apply --whitespace=nowarn (Join-Path $env:GITHUB_WORKSPACE 'ci/stability-10/stability10.patch')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $upgrade = Join-Path $env:GITHUB_WORKSPACE 'ci/stability-11'
+          git -c core.autocrlf=false apply --whitespace=nowarn (Join-Path $upgrade 'stability11.patch')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($relative in Get-Content -LiteralPath (Join-Path $upgrade 'removed.txt')) {
+            Remove-Item -LiteralPath (Join-Path $root $relative) -ErrorAction Stop
+          }
+          git -c core.autocrlf=false apply --whitespace=nowarn (Join-Path $env:GITHUB_WORKSPACE 'ci/stability-12/stability12.patch')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -c core.autocrlf=false apply --whitespace=nowarn (Join-Path $env:GITHUB_WORKSPACE 'ci/stability-13/stability13.patch')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $upgrade14 = Join-Path $env:GITHUB_WORKSPACE 'ci/stability-14'
+          git -c core.autocrlf=false apply --whitespace=nowarn (Join-Path $upgrade14 'stability14.patch')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($asset in @('app-icon.ico','app-icon-master.png')) {
+            Copy-Item -LiteralPath (Join-Path $upgrade14 $asset) -Destination (Join-Path $root "crates/app/assets/$asset") -Force
+          }
+          git -c core.autocrlf=false apply --whitespace=nowarn (Join-Path $env:GITHUB_WORKSPACE 'ci/stability-15/stability15.patch')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -c core.autocrlf=false apply --whitespace=nowarn (Join-Path $env:GITHUB_WORKSPACE 'ci/stability-16/stability16.patch')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -c core.autocrlf=false apply --whitespace=nowarn (Join-Path $env:GITHUB_WORKSPACE 'ci/stability-17/stability17.patch')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $addon = Join-Path $root 'addons/blender/artforge_export'
+          Compress-Archive -Path (Join-Path $addon '*.py'),(Join-Path $addon 'blender_manifest.toml') -DestinationPath (Join-Path $root '3D-Artwork-Blender.zip')
+          & (Join-Path $root 'scripts/prepare-dxc.ps1') -Destination $root
+          $icon = Join-Path $root 'crates/app/assets/app-icon.ico'
+          if ((Get-FileHash -LiteralPath $icon -Algorithm SHA256).Hash -ne 'f390eb6d8277e5711866b099cfbe4c57afa176c2ec13d3831874e0700138a85b') {
+            throw 'The Windows icon does not match the new jester icon.'
+          }
+          "ARTWORK_ROOT=$root" >> $env:GITHUB_ENV
+          "CARGO_TARGET_DIR=$env:RUNNER_TEMP\artwork-target" >> $env:GITHUB_ENV
+
+      - name: Restore Windows dependencies
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ${{ runner.temp }}/artwork-target
+          key: artwork-17-blender-controls-v1
+          restore-keys: |
+            artwork-16-rig-import-v1
+            artwork-15-test-binaries-v4
+            artwork-15-test-binaries-
+      - name: Build the native release executable
+        shell: pwsh
+        run: |
+          Set-Location -LiteralPath $env:ARTWORK_ROOT
+          rustc --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --locked --target x86_64-pc-windows-msvc --bin 3d-artwork
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $binary = Join-Path $env:CARGO_TARGET_DIR 'x86_64-pc-windows-msvc/release/3d-artwork.exe'
+          Copy-Item -LiteralPath $binary -Destination (Join-Path $env:ARTWORK_ROOT '3DArtWork.exe')
+
+      - name: Check the executable, icon resources, shaders and example project
+        id: binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $binary = Join-Path $env:ARTWORK_ROOT '3DArtWork.exe'
+          $icon = Join-Path $env:ARTWORK_ROOT 'crates/app/assets/app-icon.ico'
+          $checks = Join-Path $env:ARTWORK_ROOT 'checks'
+          New-Item -Path $checks -ItemType Directory | Out-Null
+          python ci/stability-6/verify_pe.py $binary $icon (Join-Path $checks 'binary.json')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          function Check-Editor([string]$name, [string[]]$arguments) {
+            $stdout = Join-Path $checks "$name.stdout.txt"
+            $stderr = Join-Path $checks "$name.stderr.txt"
+            $process = Start-Process -FilePath $binary -WorkingDirectory $env:ARTWORK_ROOT -ArgumentList $arguments -RedirectStandardOutput $stdout -RedirectStandardError $stderr -NoNewWindow -PassThru
+            if (-not $process.WaitForExit(180000)) {
+              $process.Kill()
+              $process.WaitForExit()
+              throw "$name timed out"
+            }
+            $process.Refresh()
+            if ($process.ExitCode -ne 0) {
+              Get-Content -LiteralPath $stdout,$stderr | Out-Host
+              throw "$name failed with exit code $($process.ExitCode)"
+            }
+            Write-Host "$name passed"
+          }
+          Check-Editor 'shaders' @('--check-shaders')
+          Check-Editor 'example' @('--validate', 'examples/area-studio.3dart')
+          Check-Editor 'self-check' @('--self-check', 'checks/self-check')
+          if (-not (Test-Path -LiteralPath (Join-Path $checks 'self-check/self-check.3dart') -PathType Leaf)) {
+            throw 'Self-check did not write the round-tripped project.'
+          }
+          Remove-Item -LiteralPath (Join-Path $checks 'self-check') -Recurse -Force
+          $digest = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$digest  3DArtWork.exe" | Set-Content -LiteralPath (Join-Path $env:ARTWORK_ROOT 'SHA256SUMS.txt') -Encoding ascii
+          "GitHub Actions build $env:GITHUB_RUN_ID, revision $env:GITHUB_SHA" | Set-Content -LiteralPath (Join-Path $checks 'build.txt')
+          "SHA-256 $digest" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Test authored skeletons, skinning, cameras, material import and FBX
+        shell: pwsh
+        run: |
+          Set-Location -LiteralPath $env:ARTWORK_ROOT
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p artforge --bin 3d-artwork blender_control
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p poseforge-core --test humanoid
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p poseforge-io --test skin_import --test material_import --test fbx --test scene_cameras --test large_import
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload Windows editor and matching buildable sources
+        uses: actions/upload-artifact@v4
+        with:
+          name: 3D-Artwork-0.48.3-Stability-17-Windows-x64
+          path: ${{ runner.temp }}/artwork-package/
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 6
+      - name: Cache compiled dependencies
+        uses: actions/cache/save@v4
+        if: success()
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cargo/registry
+            ${{ runner.temp }}/artwork-target
+          key: artwork-17-blender-controls-v1
+
+  mike:
+    runs-on: windows-2022
+    needs: build
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          name: 3D-Artwork-0.48.3-Stability-17-Windows-x64
+          path: ${{ runner.temp }}/s17
+      - name: Open and render the original Auto-Rig Pro model with the packaged binary
+        shell: pwsh
+        run: |
+          $env:ARP_WORK = Join-Path $env:RUNNER_TEMP 'arp-import'
+          $env:ARP_PACKAGE = Join-Path $env:RUNNER_TEMP 's17/3D-Artwork'
+          $env:PYTHONUTF8 = '1'
+          python ci/arp-import/prepare_env.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --disable-pip-version-check --only-binary=:all: pillow
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:NATIVE_CONTROLS_QA = "1"
+          python ci/stability-17/native_check.py
+          exit $LASTEXITCODE
+      - name: Save diagnostic images and measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Stability-17-Mike-diagnostics
+          path: ${{ runner.temp }}/arp-import/reports/
+          retention-days: 7
+          if-no-files-found: warn
+

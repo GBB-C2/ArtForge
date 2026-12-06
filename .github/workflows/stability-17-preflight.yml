@@ -2,7 +2,7 @@ name: Exercise original Mike controls in Blender
 on:
   push:
     branches: [codex/stability-17-blender-rig-controls]
-    paths: ['ci/stability-17/check-blender.patch', '.github/workflows/stability-17-preflight.yml']
+    paths: ['ci/stability-17/check-blender.patch', 'ci/stability-17/control_check.py', '.github/workflows/stability-17-preflight.yml']
   workflow_dispatch:
 permissions:
   contents: read

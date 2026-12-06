@@ -22,6 +22,8 @@ assert addon
 rc = addon.rig_controls
 rig = next(o for o in bpy.context.scene.objects if o.type == "ARMATURE")
 meshes = [o for o in bpy.context.scene.objects if o.type == "MESH" and o.find_armature() == rig]
+if bpy.context.object and bpy.context.object.mode != "OBJECT":
+    bpy.ops.object.mode_set(mode="OBJECT")
 bpy.ops.object.select_all(action="DESELECT")
 rig.select_set(True)
 for o in meshes:

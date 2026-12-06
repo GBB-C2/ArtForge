@@ -114,6 +114,18 @@ if exe.exists() and os.environ.get("NATIVE_CONTROLS_QA"):
     result["native_widgets"]=report["report"]["rig_controls"]
     assert result["native_widgets"]==len(session.rig.widgets)
     run(["--render",path,out/"rest.png","640","640","0","--transparent"])
+    def contours():
+        deps=bpy.context.evaluated_depsgraph_get()
+        arm=rig.evaluated_get(deps)
+        outlines={}
+        for name,_,_,_ in checks:
+            slot=next(i for i,(_,n) in session.rig.bones.items() if n==name)
+            b=arm.pose.bones[name]
+            w=node_by_slot[slot]["extras"]["artworkRig"]["widget"]
+            m=rc.Y_UP @ arm.matrix_world @ b.matrix @ rc.widget_frame(b)
+            outlines[name]={"points":[list(m @ Vector(v)) for v in w["vertices"]],"edges":w["edges"]}
+        return outlines
+    samples={"rest":contours()}
     previous=path
     for name,kind,vector,target in checks:
         destination=work/(name+".3dart")
@@ -140,6 +152,7 @@ if exe.exists() and os.environ.get("NATIVE_CONTROLS_QA"):
                     expected=rc.matrix(rc.trs(wanted[s["slot"]]))
                     actual=rc.matrix(n["transform"])
                     maxerr=max(maxerr,max(abs(x-y) for x,y in zip(rc.columns(actual),rc.columns(expected))))
+            samples[name]=contours()
             result["edits"][name]["native_matrix_error"]=maxerr
             save()
             assert maxerr<0.0015,maxerr
@@ -147,10 +160,17 @@ if exe.exists() and os.environ.get("NATIVE_CONTROLS_QA"):
             for i,v in original.items():rc.restore(session.bone(i),v)
             bpy.context.view_layer.update()
         previous=destination
+    (out/"outlines.json").write_text(json.dumps({"camera":stored["camera"],"frames":samples},separators=(",",":")),encoding="utf-8")
     target_glb=work/"posed.glb"
     run(["--export-glb",previous,target_glb])
     again=json.loads(run(["--import-report",target_glb]))
     assert again["report"]["rig_controls"]==result["native_widgets"]
+    if os.environ.get("ARTWORK_QA_WINDOW"):
+        args=[os.environ["ARTWORK_QA_PYTHON"],os.environ["ARTWORK_QA_WINDOW"],str(package),str(out/"window")]
+        subprocess.run(args,cwd=work,env=session.environment(),check=True,timeout=140)
+        w=json.loads((out/"window"/"window.json").read_text(encoding="utf8"))
+        result["window"]={"ready_s":w["renderer_ready_s"],"responded":sum(x["ok"] for x in w["messages"]),
+                          "total":len(w["messages"]),"max_ms":max(x["ms"] for x in w["messages"])}
     save()
 session.close()
 print("CONTROL TEST",result,flush=True)

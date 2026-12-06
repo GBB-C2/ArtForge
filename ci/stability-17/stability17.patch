@@ -28,7 +28,7 @@ index fd4b40f..3b05bde 100644
  
  **UV-карты.** Выберите меш, откройте редактор UV и выберите карту в правой панели. «Копия карты» создаёт следующую карту с теми же координатами. Выделите вершины или острова и нажмите «Выровнять U», «Выровнять V», «Отразить U» или «Отразить V». Поле «Отступ островов, %» задаёт зазор при развёртке и упаковке в процентах от стороны UV-квадрата. Значение 2 означает зазор 2 %. Координаты меняются только в выбранной карте. Пометки швов общие для всех карт меша. Для ручной UV-правки надписи нажмите «Преобразовать текст в меш» прямо в окне UV.
 diff --git a/addons/blender/artforge_export/__init__.py b/addons/blender/artforge_export/__init__.py
-index 593114e..1443b90 100644
+index 593114e..d37b0b6 100644
 --- a/addons/blender/artforge_export/__init__.py
 +++ b/addons/blender/artforge_export/__init__.py
 @@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
@@ -124,7 +124,7 @@ index 593114e..1443b90 100644
                                     export_force_sampling=True, export_bake_animation=True, export_anim_slide_to_zero=True,
                                     export_anim_scene_split_object=False)
 -                with preserve_edit_state(context), export_scope(scene, selected) as scope:
-+                with preserve_edit_state(context), export_scope(scene, selected, self.pose_controls) as scope, rig_controls.export_rig(self.pose_controls) as rig:
++                with preserve_edit_state(context), rig_controls.export_rig(self.pose_controls) as rig, export_scope(scene, selected, self.pose_controls) as scope:
                      result = bpy.ops.export_scene.gltf(**options, **scope)
                  if "FINISHED" not in result or not complete_glb(temporary):
                      self.report({"ERROR"}, tr("Blender could not export the scene"))
@@ -168,10 +168,19 @@ index 593114e..1443b90 100644
      ("*", "Open in 3D Artwork"): "Открыть в 3D Artwork",
      ("*", "Choose an output file"): "Выберите выходной файл",
      ("*", "Select objects to export"): "Выделите объекты для экспорта",
-@@ -306,6 +338,7 @@ def register():
+@@ -298,6 +330,7 @@ _RU = {
+ 
+ 
+ def register():
++    bpy.app.handlers.load_pre.append(rig_controls.stop_sessions)
+     bpy.app.translations.register(__package__, {"ru_RU": _RU})
+     bpy.utils.register_class(ArtForgePreferences)
+     bpy.utils.register_class(CheckArtForgeMaterials)
+@@ -306,6 +339,8 @@ def register():
  
  
  def unregister():
++    bpy.app.handlers.load_pre.remove(rig_controls.stop_sessions)
 +    rig_controls.stop_sessions()
      bpy.types.TOPBAR_MT_file_export.remove(menu_export)
      bpy.utils.unregister_class(ExportArtForge)
@@ -190,10 +199,10 @@ index 19f1aa0..0fd110f 100644
  maintainer = "ArtForge contributors"
 diff --git a/addons/blender/artforge_export/rig_controls.py b/addons/blender/artforge_export/rig_controls.py
 new file mode 100644
-index 0000000..ee1fd2a
+index 0000000..0b548dd
 --- /dev/null
 +++ b/addons/blender/artforge_export/rig_controls.py
-@@ -0,0 +1,273 @@
+@@ -0,0 +1,317 @@
 +# SPDX-License-Identifier: MIT
 +"""Author's viewport outlines and an opt-in, local, data-only pose session."""
 +from contextlib import contextmanager
@@ -229,6 +238,11 @@ index 0000000..ee1fd2a
 +    if len(p) != 3 or len(q) != 4 or len(s) != 3 or not all(math.isfinite(v) for v in [*p, *q, *s]):
 +        raise ValueError("Invalid control transform")
 +    return Matrix.LocRotScale(Vector(p), Quaternion((q[3], *q[:3])).normalized(), Vector(s))
++
++
++def joint_local(bone):
++    # With all joints exported, only top-level bones need Blender's Y-up root conversion.
++    return (bone.parent.matrix.inverted_safe() if bone.parent else Y_UP) @ bone.matrix
 +
 +
 +def widget_frame(bone):
@@ -277,6 +291,26 @@ index 0000000..ee1fd2a
 +            for i, locked in enumerate(b.lock_rotation):
 +                if locked:
 +                    b.rotation_euler[i] = old[2][i]
++    elif any(b.lock_rotation) and not b.lock_rotations_4d:
++        from mathutils import Quaternion
++        if b.rotation_mode == "QUATERNION":
++            previous = Quaternion(old[1])
++            current = b.rotation_quaternion.copy()
++        else:
++            previous = Quaternion(Vector(old[3][1:]), old[3][0])
++            current = Quaternion(Vector(b.rotation_axis_angle[1:]), b.rotation_axis_angle[0])
++        base = previous.to_euler("XYZ")
++        angles = current.to_euler("XYZ", base)
++        for i, locked in enumerate(b.lock_rotation):
++            if locked:
++                angles[i] = base[i]
++        rotation = angles.to_quaternion()
++        if b.rotation_mode == "QUATERNION":
++            rotation.make_compatible(previous)
++            b.rotation_quaternion = rotation
++        else:
++            axis, angle = rotation.to_axis_angle()
++            b.rotation_axis_angle = (angle, *axis)
 +    elif b.lock_rotations_4d:
 +        key = 1 if b.rotation_mode == "QUATERNION" else 3
 +        value = getattr(b, CHANNELS[key])
@@ -298,6 +332,20 @@ index 0000000..ee1fd2a
 +        self.widgets = set()
 +        self.shapes = {}
 +        self.edge_count = 0
++        # The glTF exporter temporarily updates armature state and collections. Sample the
++        # user's actual frame first so even cyclic tracking helpers start at the stored pose.
++        bpy.context.view_layer.update()
++        deps = bpy.context.evaluated_depsgraph_get()
++        self.start_pose = {}
++        self.start_frames = {}
++        for obj in bpy.context.scene.objects:
++            if obj.type != "ARMATURE":
++                continue
++            for b in obj.evaluated_get(deps).pose.bones:
++                key = (obj.name, b.name)
++                self.start_pose[key] = trs(joint_local(b))
++                if b.custom_shape:
++                    self.start_frames[key] = columns(widget_frame(b))
 +
 +    def slot(self, identity):
 +        return self.slots.setdefault(identity, len(self.slots))
@@ -313,7 +361,7 @@ index 0000000..ee1fd2a
 +                mesh = evaluated.to_mesh()
 +                try:
 +                    if mesh and 1 < len(mesh.vertices) <= MAX_VERTICES and 0 < len(mesh.edges) <= MAX_EDGES:
-+                        geometry = (list(map(lambda v: list(v.co), mesh.vertices)),
++                        geometry = ([list(v.co) for v in mesh.vertices],
 +                                    [list(edge.vertices) for edge in mesh.edges])
 +                finally:
 +                    evaluated.to_mesh_clear()
@@ -329,13 +377,17 @@ index 0000000..ee1fd2a
 +                    scale=not all(bone.lock_scale))
 +
 +    def joint(self, node, b):
-+        slot = self.slot((b.id_data.name, b.name))
-+        self.bones[slot] = (b.id_data.name, b.name)
++        key = (b.id_data.name, b.name)
++        slot = self.slot(key)
++        self.bones[slot] = key
++        if key in self.start_pose:
++            t = self.start_pose[key]
++            node.translation, node.rotation, node.scale = t["translation"], t["rotation"], t["scale"]
 +        data = dict(group=self.group, slot=slot)
 +        widget = self.outline(b)
 +        if widget:
 +            self.widgets.add(slot)
-+            data.update(widget=widget, frame=columns(widget_frame(b)))
++            data.update(widget=widget, frame=self.start_frames[key] if key in self.start_frames else columns(widget_frame(b)))
 +        node.extras = dict(node.extras or {}, artworkRig=data)
 +
 +    def mesh(self, node, obj):
@@ -355,7 +407,7 @@ index 0000000..ee1fd2a
 +        for slot, (rig, name) in self.bones.items():
 +            b = rigs[rig].pose.bones[name]
 +            # Blender glTF exports bone axes unchanged; the extra Y-up basis is in root joints.
-+            transforms[slot] = (b.parent.matrix.inverted_safe() if b.parent else Y_UP) @ b.matrix
++            transforms[slot] = joint_local(b)
 +            if slot in self.widgets:
 +                frames[slot] = widget_frame(b)
 +        for slot, (name, keys) in self.meshes.items():
@@ -462,13 +514,14 @@ index 0000000..ee1fd2a
 +        self.work.cleanup()
 +
 +
-+def stop_sessions():
++@bpy.app.handlers.persistent
++def stop_sessions(*_args):
 +    for session in list(SESSIONS):
 +        if bpy.app.timers.is_registered(session.timer):
 +            bpy.app.timers.unregister(session.timer)
 +        session.close()
 diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
-index a9d3cbc..fb78aca 100644
+index a9d3cbc..2062685 100644
 --- a/crates/app/src/app.rs
 +++ b/crates/app/src/app.rs
 @@ -4,6 +4,8 @@ mod viewport33_tests;
@@ -537,19 +590,33 @@ index a9d3cbc..fb78aca 100644
              && self.tool == Tool::Move
              && self.editor.project.node(id).is_some_and(|n| n.is_joint)
          {
-@@ -2521,6 +2541,11 @@ impl App {
+@@ -2520,7 +2540,13 @@ impl App {
+                                 report.lines().next().unwrap_or("Импорт завершён.")
                              );
                              if !self.has_modal() {
-                                 self.focus_imported_character(&i.roots);
+-                                self.focus_imported_character(&i.roots);
 +                                if self.blender_link.as_ref().is_some_and(|link| self.editor.project.nodes.iter()
 +                                    .any(|n| n.blender_rig.as_ref().is_some_and(|r| r.group==link.group && r.widget.is_some()))) {
 +                                    self.tool=Tool::Move;
 +                                    self.status="Выберите контур контроллера в окне просмотра.".into();
++                                } else {
++                                    self.focus_imported_character(&i.roots);
 +                                }
                              }
                          }
                          Err(e) => {
-@@ -4318,6 +4343,7 @@ impl App {
+@@ -4289,6 +4315,10 @@ impl App {
+         };
+         if let Some(id) = self.pick_viewport_node(&eval) {
+             self.select_in_viewport(id);
++            if !self.extending_selection() && self.blender_widget(id).is_some_and(|w| w.translate)
++                && self.tool == Tool::Move && self.blender_control_ready(id).is_ok() {
++                self.begin_gizmo_drag(crate::gizmo::Handle::Center);
++            }
+         } else if !self.modifiers.shift_key() && !self.modifiers.control_key() {
+             self.clear_scene_selection();
+         }
+@@ -4318,6 +4348,7 @@ impl App {
                  "потяните рукоятку гизмо для изменения"
              }
          );
@@ -557,7 +624,7 @@ index a9d3cbc..fb78aca 100644
      }
      fn mouse_move(&mut self, p: [f32; 2]) {
          let start = Instant::now();
-@@ -4589,6 +4615,8 @@ impl App {
+@@ -4589,6 +4620,8 @@ impl App {
              }
              Some(Drag::ModifierMask) => self.finish_mask_stroke(),
              Some(Drag::ClothPins) => self.finish_cloth_stroke(),
@@ -566,7 +633,7 @@ index a9d3cbc..fb78aca 100644
              Some(Drag::Curve(drag)) => self.finish_curve_drag(drag),
              Some(Drag::ComponentSelection(drag)) => self.finish_component_selection(drag),
              Some(Drag::LiveParameter(_) | Drag::ModelingGrip(_) | Drag::KnifePoint(_) | Drag::LoopBatch(_) | Drag::SectionGrip(_)) => {}
-@@ -5837,6 +5865,7 @@ impl App {
+@@ -5837,6 +5870,7 @@ impl App {
          }
      }
      fn tick(&mut self) {
@@ -574,7 +641,7 @@ index a9d3cbc..fb78aca 100644
          let now = Instant::now();
          let dt = now.duration_since(self.last_tick).as_secs_f64().min(0.1);
          self.last_tick = now;
-@@ -6374,7 +6403,7 @@ impl ApplicationHandler for App {
+@@ -6374,7 +6408,7 @@ impl ApplicationHandler for App {
                  return;
              }
          }
@@ -585,10 +652,10 @@ index a9d3cbc..fb78aca 100644
              || self.video_preview.is_pending()
 diff --git a/crates/app/src/blender_pose.rs b/crates/app/src/blender_pose.rs
 new file mode 100644
-index 0000000..2ca099d
+index 0000000..0b9c52c
 --- /dev/null
 +++ b/crates/app/src/blender_pose.rs
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,251 @@
 +use super::*;
 +use crate::rig_link::{self, Answer, Connection};
 +
@@ -596,80 +663,250 @@ index 0000000..2ca099d
 +    id: u64,
 +    group: String,
 +    revision: u64,
-+    receiver: mpsc::Receiver<Result<Answer,String>>,
++    receiver: mpsc::Receiver<Result<Answer, String>>,
 +}
 +
 +impl App {
 +    pub(super) fn blender_widget(&self, id: u64) -> Option<&poseforge_core::ControlOutline> {
-+        self.editor.project.node(id)?.blender_rig.as_ref()?.widget.as_deref()
++        self.editor
++            .project
++            .node(id)?
++            .blender_rig
++            .as_ref()?
++            .widget
++            .as_deref()
 +    }
 +
-+    pub(super) fn blender_control_ready(&self, id:u64) -> Result<(), &'static str> {
-+        let r=self.editor.project.node(id).and_then(|n|n.blender_rig.as_ref()).ok_or(rig_link::OFFLINE)?;
-+        if self.blender_link.as_ref().is_none_or(|link|link.group!=r.group) { return Err(rig_link::OFFLINE); }
-+        if self.blender_pending.is_some() { return Err("Blender рассчитывает предыдущую позу."); }
-+        if !matches!(self.editor.mode, EditorMode::Scene|EditorMode::Pose) || self.editor.has_staged() {
++    pub(super) fn blender_control_ready(&self, id: u64) -> Result<(), &'static str> {
++        let r = self
++            .editor
++            .project
++            .node(id)
++            .and_then(|n| n.blender_rig.as_ref())
++            .ok_or(rig_link::OFFLINE)?;
++        if self
++            .blender_link
++            .as_ref()
++            .is_none_or(|link| link.group != r.group)
++        {
++            return Err(rig_link::OFFLINE);
++        }
++        if self.blender_pending.is_some() {
++            return Err("Blender рассчитывает предыдущую позу.");
++        }
++        if !matches!(self.editor.mode, EditorMode::Scene | EditorMode::Pose)
++            || self.editor.has_staged()
++        {
 +            return Err("Для работы с контроллерами Blender выберите режим сцены или позы.");
 +        }
 +        Ok(())
 +    }
 +
-+    pub(super) fn select_blender_control(&mut self, id:u64) {
-+        let Some(w)=self.blender_widget(id) else { return };
-+        let ok=match self.tool { Tool::Move=>w.translate, Tool::Rotate=>w.rotate, Tool::Scale=>w.scale, Tool::Orbit=>false };
++    pub(super) fn select_blender_control(&mut self, id: u64) {
++        let Some(w) = self.blender_widget(id) else {
++            return;
++        };
++        let ok = match self.tool {
++            Tool::Move => w.translate,
++            Tool::Rotate => w.rotate,
++            Tool::Scale => w.scale,
++            Tool::Orbit => false,
++        };
 +        if !ok {
-+            self.tool=if w.translate {Tool::Move} else if w.rotate {Tool::Rotate} else if w.scale {Tool::Scale} else {Tool::Orbit};
++            self.tool = if w.translate {
++                Tool::Move
++            } else if w.rotate {
++                Tool::Rotate
++            } else if w.scale {
++                Tool::Scale
++            } else {
++                Tool::Orbit
++            };
 +        }
-+        self.status=match self.blender_control_ready(id) {
-+            Ok(())=>"Потяните ручку гизмо и отпустите, чтобы Blender рассчитал позу.".into(),
-+            Err(s)=>s.into(),
++        self.status = match self.blender_control_ready(id) {
++            Ok(()) => "Потяните ручку гизмо и отпустите, чтобы Blender рассчитал позу.".into(),
++            Err(s) => s.into(),
 +        };
 +    }
 +
-+    pub(super) fn submit_blender_control(&mut self, id:u64, start:Transform) {
-+        let end=self.editor.project.node(id).map(|n|n.transform).unwrap_or(start);
++    pub(super) fn submit_blender_control(&mut self, id: u64, start: Transform) {
++        let end = self
++            .editor
++            .project
++            .node(id)
++            .map(|n| n.transform)
++            .unwrap_or(start);
 +        self.editor.cancel_edit();
 +        self.update_dirty();
-+        if start==end {return;}
-+        if let Err(s)=self.blender_control_ready(id) { self.status=s.into(); return; }
-+        let link=self.blender_link.as_ref().unwrap().clone();
-+        let delta=Transform::from_matrix(start.matrix().inverse()*end.matrix());
-+        let request=match link.request(&self.editor.project,id,delta) {
-+            Ok(r)=>r, Err(e)=>{self.status=e;return;}
++        if start == end {
++            return;
++        }
++        if let Err(s) = self.blender_control_ready(id) {
++            self.status = s.into();
++            return;
++        }
++        let link = self.blender_link.as_ref().unwrap().clone();
++        let delta = Transform::from_matrix(start.matrix().inverse() * end.matrix());
++        let request = match link.request(&self.editor.project, id, delta) {
++            Ok(r) => r,
++            Err(e) => {
++                self.status = e;
++                return;
++            }
 +        };
-+        let (sender,receiver)=mpsc::channel();
-+        let group=link.group.clone();
-+        let spawn=std::thread::Builder::new().name("blender-pose".into()).spawn(move|| {
-+            let _=sender.send(link.solve(&request));
++        let (sender, receiver) = mpsc::channel();
++        let group = link.group.clone();
++        let spawn = std::thread::Builder::new()
++            .name("blender-pose".into())
++            .spawn(move || {
++                let _ = sender.send(link.solve(&request));
++            });
++        if let Err(e) = spawn {
++            self.status = e.to_string();
++            return;
++        }
++        self.blender_pending = Some(Pending {
++            id,
++            group,
++            revision: self.output_revision,
++            receiver,
 +        });
-+        if let Err(e)=spawn { self.status=e.to_string();return; }
-+        self.blender_pending=Some(Pending {id,group,revision:self.output_revision,receiver});
-+        self.status="Blender рассчитывает позу…".into();
++        self.status = "Blender рассчитывает позу…".into();
 +        self.redraw();
 +    }
 +
 +    pub(super) fn poll_blender_control(&mut self) {
-+        let Some(p)=self.blender_pending.as_ref() else {return};
-+        let answer=match p.receiver.try_recv() {
-+            Ok(v)=>v, Err(mpsc::TryRecvError::Empty)=>return,
-+            Err(mpsc::TryRecvError::Disconnected)=>Err("Связь с Blender прервана.".into()),
++        let Some(p) = self.blender_pending.as_ref() else {
++            return;
 +        };
-+        let p=self.blender_pending.take().unwrap();
-+        if self.output_revision!=p.revision || self.editor.has_active_edit() || self.job.is_some()
-+            || !matches!(self.editor.mode,EditorMode::Scene|EditorMode::Pose) {
-+            self.status="Сцена изменилась во время расчёта. Повторите движение контроллера.".into();
++        let answer = match p.receiver.try_recv() {
++            Ok(v) => v,
++            Err(mpsc::TryRecvError::Empty) => return,
++            Err(mpsc::TryRecvError::Disconnected) => Err("Связь с Blender прервана.".into()),
++        };
++        let p = self.blender_pending.take().unwrap();
++        if self.output_revision != p.revision
++            || self.editor.has_active_edit()
++            || self.job.is_some()
++            || !matches!(self.editor.mode, EditorMode::Scene | EditorMode::Pose)
++        {
++            self.status =
++                "Сцена изменилась во время расчёта. Повторите движение контроллера.".into();
 +            return;
 +        }
-+        let result=answer.and_then(|a| rig_link::apply(&mut self.editor,&p.group,p.id,a));
++        let result = answer.and_then(|a| rig_link::apply(&mut self.editor, &p.group, p.id, a));
 +        if self.result(result).is_some() {
 +            self.invalidate();
-+            self.status="Поза из Blender применена. Ctrl+Z отменяет движение целиком.".into();
++            self.status = "Поза из Blender применена. Ctrl+Z отменяет движение целиком.".into();
 +        }
 +        self.redraw();
 +    }
 +}
 +
-+pub(super) fn launcher() -> Option<Connection> { Connection::from_launcher() }
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use poseforge_core::{BlenderRigSource, ControlOutline, Node};
++    use serde_json::json;
++    use std::{fs, thread};
++
++    #[test]
++    fn blender_control_viewport_release_applies_one_solved_undo_step() {
++        let group = "fedcba9876543210fedcba9876543210";
++        let directory = tempfile::tempdir().unwrap();
++        let mut handle = Node::new(1, "Hand IK");
++        handle.is_joint = true;
++        handle.blender_rig = Some(BlenderRigSource {
++            group: group.into(),
++            slot: 0,
++            input: None,
++            frame: Some(Mat4::IDENTITY),
++            widget: Some(Arc::new(ControlOutline {
++                vertices: vec![Vec3::X, Vec3::Y],
++                edges: vec![[0, 1]],
++                color: [0., 0.9, 1.],
++                translate: true,
++                rotate: true,
++                scale: false,
++            })),
++        });
++        let mut driven = Node::new(2, "Wrist");
++        driven.is_joint = true;
++        driven.blender_rig = Some(BlenderRigSource {
++            group: group.into(),
++            slot: 1,
++            input: None,
++            frame: None,
++            widget: None,
++        });
++        let p = Project {
++            nodes: vec![handle, driven],
++            ..Default::default()
++        };
++        let mut app = App::with_project(None, p.clone());
++        app.preferences = Preferences::default();
++        app.blender_link = Some(Connection::for_test(directory.path().to_owned(), group));
++        app.select_in_viewport(1);
++        app.tool = Tool::Move;
++        let g = app.selected_gizmo().unwrap();
++        let origin = g.view.project(g.origin).unwrap();
++        app.mouse = origin;
++        app.begin_gizmo_drag(crate::gizmo::Handle::Center);
++        assert!(matches!(app.drag, Some(Drag::Gizmo { .. })));
++        app.mouse_move([origin[0] + 32., origin[1] - 24.]);
++        assert_ne!(
++            app.editor.project.node(1).unwrap().transform,
++            Transform::default()
++        );
++        app.finish_pointer_button(MouseButton::Left);
++        assert_eq!(app.editor.project, p);
++        assert!(app.blender_pending.is_some());
++        let start = Instant::now();
++        let req = loop {
++            if let Some(path) = fs::read_dir(directory.path())
++                .unwrap()
++                .flatten()
++                .map(|e| e.path())
++                .find(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
++            {
++                break path;
++            }
++            assert!(start.elapsed() < Duration::from_secs(5));
++            thread::sleep(Duration::from_millis(10));
++        };
++        let request: serde_json::Value = serde_json::from_slice(&fs::read(req).unwrap()).unwrap();
++        let value = &request["delta"];
++        let reply =
++            json!({"seq":request["seq"],"group":group,"input":value,"bones":{"0":value,"1":value}});
++        let temp = directory.path().join("test.tmp");
++        fs::write(&temp, serde_json::to_vec(&reply).unwrap()).unwrap();
++        fs::rename(
++            temp,
++            directory
++                .path()
++                .join(format!("reply-{}.json", request["seq"])),
++        )
++        .unwrap();
++        while app.blender_pending.is_some() {
++            app.poll_blender_control();
++            assert!(start.elapsed() < Duration::from_secs(5));
++            thread::sleep(Duration::from_millis(10));
++        }
++        assert_ne!(
++            app.editor.project.node(2).unwrap().transform,
++            Transform::default(),
++            "{}",
++            app.status
++        );
++        assert_eq!(app.editor.undo_len(), 1);
++        assert!(app.editor.undo());
++        assert_eq!(app.editor.project, p);
++    }
++}
++
++pub(super) fn launcher() -> Option<Connection> {
++    Connection::from_launcher()
++}
 diff --git a/crates/app/src/bones.rs b/crates/app/src/bones.rs
 index 797ec10..a58ef57 100644
 --- a/crates/app/src/bones.rs
@@ -820,10 +1057,10 @@ index 7450123..38ec833 100644
          let mut delta=target-self.gizmo.origin;
          if let Handle::Axis(axis)=self.handle {let direction=self.gizmo.axes[axis];delta=direction*delta.dot(direction);}
 diff --git a/crates/app/src/locale/english.rs b/crates/app/src/locale/english.rs
-index ffde334..db04686 100644
+index ffde334..d0cc4ef 100644
 --- a/crates/app/src/locale/english.rs
 +++ b/crates/app/src/locale/english.rs
-@@ -1,5 +1,23 @@
+@@ -1,5 +1,24 @@
  //! English workspace text. Numbered slots preserve dynamic values and their order.
  pub(super) static LABELS: &[(&str, &str)] = &[
 +    ("Для редактирования откройте модель из Blender с опцией «Поза с контроллерами Blender».", "To edit this control, open the model from Blender with Pose with Blender Controls enabled."),
@@ -837,6 +1074,7 @@ index ffde334..db04686 100644
 +    ("Выберите один контроллер Blender.", "Select one Blender control."),
 +    ("Связь с Blender прервана.", "The connection to Blender was interrupted."),
 +    ("Сцена изменилась во время расчёта. Повторите движение контроллера.", "The scene changed during evaluation. Repeat the control movement."),
++    ("Контроллеры Blender · {0}", "Blender controls · {0}"),
 +    ("Поза с контроллерами Blender", "Pose with Blender Controls"),
 +    ("Контроллер заблокирован или задана некорректная трансформация.", "The control is locked or its transform is invalid."),
 +    ("В сцене две копии одного рига. Откройте позу в отдельном окне.", "Two copies of the same rig are present. Open the pose in its own window."),
@@ -859,19 +1097,37 @@ index 5dadcc3..94ff38d 100644
  mod chrome;
  mod cli;
  mod color_picker;
+diff --git a/crates/app/src/model_import.rs b/crates/app/src/model_import.rs
+index 8706df9..a76c85e 100644
+--- a/crates/app/src/model_import.rs
++++ b/crates/app/src/model_import.rs
+@@ -45,6 +45,9 @@ pub(super) fn prepare_import(
+         imported.report.textures, imported.report.clips, imported.project.lights.len(),
+         [imported.report.warnings.join("\n"), imported.report.missing_textures.join("\n")].join("\n")
+     );
++    if imported.report.rig_controls > 0 {
++        report.push_str(&format!("\nКонтроллеры Blender · {}", imported.report.rig_controls));
++    }
+     if !has_skeleton {
+         report.push_str("\nСкелета в импортируемой модели нет. OBJ не хранит кости и веса. Для переноса скелета используйте FBX или GLB/glTF с привязанной к арматуре моделью.");
+     }
 diff --git a/crates/app/src/rig_link.rs b/crates/app/src/rig_link.rs
 new file mode 100644
-index 0000000..eb66424
+index 0000000..e4e7298
 --- /dev/null
 +++ b/crates/app/src/rig_link.rs
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,254 @@
 +//! An explicitly launched Blender session answers one pose edit at a time.
 +//! No path or executable is taken from an imported model.
 +use glam::Mat4;
 +use poseforge_core::{Editor, NodeId, Project, Transform};
 +use serde::{Deserialize, Serialize};
 +use std::{
-+    collections::{BTreeMap, BTreeSet}, fs, io::{Read, Write}, path::PathBuf, thread,
++    collections::{BTreeMap, BTreeSet},
++    fs,
++    io::{Read, Write},
++    path::PathBuf,
++    thread,
 +    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 +};
 +
@@ -879,9 +1135,13 @@ index 0000000..eb66424
 +#[path = "rig_link_tests.rs"]
 +mod tests;
 +
-+pub(crate) const OFFLINE: &str = "Для редактирования откройте модель из Blender с опцией «Поза с контроллерами Blender».";
++pub(crate) const OFFLINE: &str =
++    "Для редактирования откройте модель из Blender с опцией «Поза с контроллерами Blender».";
 +#[derive(Clone)]
-+pub(crate) struct Connection { directory: PathBuf, pub group: String }
++pub(crate) struct Connection {
++    directory: PathBuf,
++    pub group: String,
++}
 +
 +#[derive(Serialize)]
 +pub(crate) struct Request {
@@ -894,71 +1154,131 @@ index 0000000..eb66424
 +
 +#[derive(Deserialize, Default)]
 +pub(crate) struct Answer {
-+    group: String, seq: u64,
-+    #[serde(default)] error: Option<String>,
++    group: String,
++    seq: u64,
++    #[serde(default)]
++    error: Option<String>,
 +    input: Option<Transform>,
-+    #[serde(default)] pub bones: BTreeMap<u32, Transform>,
-+    #[serde(default)] frames: BTreeMap<u32, Mat4>,
-+    #[serde(default)] weights: BTreeMap<u32, Vec<f32>>,
++    #[serde(default)]
++    pub bones: BTreeMap<u32, Transform>,
++    #[serde(default)]
++    frames: BTreeMap<u32, Mat4>,
++    #[serde(default)]
++    weights: BTreeMap<u32, Vec<f32>>,
 +}
 +
 +impl Connection {
++    #[cfg(test)]
++    pub(crate) fn for_test(directory: PathBuf, group: &str) -> Self {
++        Self {
++            directory,
++            group: group.into(),
++        }
++    }
++
 +    pub fn from_launcher() -> Option<Self> {
 +        let group = std::env::var("ARTWORK_RIG_TOKEN").ok()?;
-+        if group.len()!=32 || !group.bytes().all(|c| c.is_ascii_hexdigit()) { return None; }
++        if group.len() != 32 || !group.bytes().all(|c| c.is_ascii_hexdigit()) {
++            return None;
++        }
 +        let directory = fs::canonicalize(std::env::var_os("ARTWORK_RIG_DIR")?).ok()?;
 +        let temp = fs::canonicalize(std::env::temp_dir()).ok()?;
-+        if directory.parent()? != temp || !directory.file_name()?.to_str()?.starts_with(&format!("artwork-rig-{group}-")) { return None; }
++        if directory.parent()? != temp
++            || !directory
++                .file_name()?
++                .to_str()?
++                .starts_with(&format!("artwork-rig-{group}-"))
++        {
++            return None;
++        }
 +        Some(Self { directory, group })
 +    }
 +
-+    pub fn request(&self, p: &Project, id: NodeId, delta: Transform) -> Result<Request,String> {
-+        let rig = p.node(id).and_then(|n| n.blender_rig.as_ref()).filter(|r| r.group==self.group && r.widget.is_some())
++    pub fn request(&self, p: &Project, id: NodeId, delta: Transform) -> Result<Request, String> {
++        let rig = p
++            .node(id)
++            .and_then(|n| n.blender_rig.as_ref())
++            .filter(|r| r.group == self.group && r.widget.is_some())
 +            .ok_or(OFFLINE)?;
-+        if !delta.is_valid() || p.node_locked(id) { return Err("Контроллер заблокирован или задана некорректная трансформация.".into()); }
++        if !delta.is_valid() || p.node_locked(id) {
++            return Err("Контроллер заблокирован или задана некорректная трансформация.".into());
++        }
 +        let mut inputs = BTreeMap::new();
 +        let mut joints = BTreeSet::new();
 +        for n in p.nodes.iter().filter(|n| n.is_joint) {
-+            let Some(r) = n.blender_rig.as_ref().filter(|r| r.group==self.group) else { continue };
-+            if !joints.insert(r.slot) { return Err("В сцене две копии одного рига. Откройте позу в отдельном окне.".into()); }
-+            if let Some(input) = r.input { inputs.insert(r.slot,input); }
++            let Some(r) = n.blender_rig.as_ref().filter(|r| r.group == self.group) else {
++                continue;
++            };
++            if !joints.insert(r.slot) {
++                return Err(
++                    "В сцене две копии одного рига. Откройте позу в отдельном окне.".into(),
++                );
++            }
++            if let Some(input) = r.input {
++                inputs.insert(r.slot, input);
++            }
 +        }
-+        let seq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_micros() as u64;
-+        Ok(Request { group:self.group.clone(), seq, slot:rig.slot, delta, inputs })
++        let seq = SystemTime::now()
++            .duration_since(UNIX_EPOCH)
++            .unwrap_or_default()
++            .as_micros() as u64;
++        Ok(Request {
++            group: self.group.clone(),
++            seq,
++            slot: rig.slot,
++            delta,
++            inputs,
++        })
 +    }
 +
 +    /// Called off the window thread; requests and replies appear by atomic rename.
-+    pub fn solve(&self, req: &Request) -> Result<Answer,String> {
-+        let stem = format!("request-{}",req.seq);
++    pub fn solve(&self, req: &Request) -> Result<Answer, String> {
++        let stem = format!("request-{}", req.seq);
 +        let temp = self.directory.join(format!("{stem}.tmp"));
 +        let request_path = self.directory.join(format!("{stem}.json"));
-+        let reply = self.directory.join(format!("reply-{}.json",req.seq));
++        let reply = self.directory.join(format!("reply-{}.json", req.seq));
 +        let result = (|| {
-+            let mut file = fs::OpenOptions::new().create_new(true).write(true).open(&temp)?;
-+            serde_json::to_writer(&mut file,req)?;
++            let mut file = fs::OpenOptions::new()
++                .create_new(true)
++                .write(true)
++                .open(&temp)?;
++            serde_json::to_writer(&mut file, req)?;
 +            file.flush()?;
 +            drop(file);
-+            fs::rename(&temp,&request_path)?;
++            fs::rename(&temp, &request_path)?;
 +            let start = Instant::now();
-+            let input = loop {
-+                match fs::File::open(&reply) {
-+                    Ok(f) => break f,
-+                    Err(e) if e.kind()==std::io::ErrorKind::NotFound && start.elapsed()<Duration::from_secs(12) && self.directory.is_dir() => {
-+                        thread::sleep(Duration::from_millis(32));
++            let input =
++                loop {
++                    match fs::File::open(&reply) {
++                        Ok(f) => break f,
++                        Err(e)
++                            if e.kind() == std::io::ErrorKind::NotFound
++                                && start.elapsed() < Duration::from_secs(12)
++                                && self.directory.is_dir() =>
++                        {
++                            thread::sleep(Duration::from_millis(32));
++                        }
++                        Err(_) => return Err(std::io::Error::other(
++                            "Blender не ответил. Проверьте окно Blender или заново откройте сеанс.",
++                        )),
 +                    }
-+                    Err(_) => return Err(std::io::Error::other("Blender не ответил. Проверьте окно Blender или заново откройте сеанс.")),
-+                }
-+            };
++                };
 +            let mut data = Vec::new();
-+            input.take(16*1024*1024+1).read_to_end(&mut data)?;
-+            if data.len()>16*1024*1024 { return Err(std::io::Error::other("Слишком большой ответ Blender")); }
++            input.take(16 * 1024 * 1024 + 1).read_to_end(&mut data)?;
++            if data.len() > 16 * 1024 * 1024 {
++                return Err(std::io::Error::other("Слишком большой ответ Blender"));
++            }
 +            let answer: Answer = serde_json::from_slice(&data)?;
-+            if answer.group!=req.group || answer.seq!=req.seq { return Err(std::io::Error::other("Ответ другого сеанса Blender")); }
++            if answer.group != req.group || answer.seq != req.seq {
++                return Err(std::io::Error::other("Ответ другого сеанса Blender"));
++            }
 +            Ok(answer)
 +        })();
-+        for path in [&temp,&request_path,&reply] { let _ = fs::remove_file(path); }
-+        let answer=result.map_err(|e|format!("Контроллер Blender · {e}"))?;
-+        if let Some(e)=&answer.error {
++        for path in [&temp, &request_path, &reply] {
++            let _ = fs::remove_file(path);
++        }
++        let answer = result.map_err(|e| format!("Контроллер Blender · {e}"))?;
++        if let Some(e) = &answer.error {
 +            return Err(match e.as_str() {
 +                "Blender scene or frame changed. Start a new pose session." |
 +                "The original Blender pose changed. Export the current pose again." =>
@@ -971,113 +1291,198 @@ index 0000000..eb66424
 +}
 +
 +/// Apply all driven joints and morph primitives in one undoable edit.
-+pub(crate) fn apply(editor:&mut Editor, group:&str, selected:NodeId, answer:Answer) -> Result<(),String> {
-+    let input=answer.input.filter(|t|t.is_valid()).ok_or("Blender вернул некорректную позу")?;
-+    let mut matched_bones=BTreeSet::new();
-+    let mut matched_frames=BTreeSet::new();
-+    let mut matched_weights=BTreeSet::new();
++pub(crate) fn apply(
++    editor: &mut Editor,
++    group: &str,
++    selected: NodeId,
++    answer: Answer,
++) -> Result<(), String> {
++    let input = answer
++        .input
++        .filter(|t| t.is_valid())
++        .ok_or("Blender вернул некорректную позу")?;
++    let mut matched_bones = BTreeSet::new();
++    let mut matched_frames = BTreeSet::new();
++    let mut matched_weights = BTreeSet::new();
 +    for n in &editor.project.nodes {
-+        let Some(r)=n.blender_rig.as_ref().filter(|r|r.group==group) else {continue};
-+        if let Some(t)=answer.bones.get(&r.slot) {
-+            if !n.is_joint || !t.is_valid() || !matched_bones.insert(r.slot) || editor.project.node_locked(n.id) {
-+                return Err("Изменённая кость заблокирована или больше не соответствует скелету Blender.".into());
++        let Some(r) = n.blender_rig.as_ref().filter(|r| r.group == group) else {
++            continue;
++        };
++        if let Some(t) = answer.bones.get(&r.slot) {
++            if !n.is_joint
++                || !t.is_valid()
++                || !matched_bones.insert(r.slot)
++                || editor.project.node_locked(n.id)
++            {
++                return Err(
++                    "Изменённая кость заблокирована или больше не соответствует скелету Blender."
++                        .into(),
++                );
 +            }
 +        }
-+        if let Some(m)=answer.frames.get(&r.slot) {
-+            if r.widget.is_none() || !m.is_finite() { return Err("Некорректный контур Blender".into()); }
++        if let Some(m) = answer.frames.get(&r.slot) {
++            if r.widget.is_none() || !m.is_finite() {
++                return Err("Некорректный контур Blender".into());
++            }
 +            matched_frames.insert(r.slot);
 +        }
-+        if let Some(weights)=answer.weights.get(&r.slot).filter(|_|n.mesh.is_some()) {
-+            if n.morph_weights.len()!=weights.len() || !weights.iter().all(|w|w.is_finite()) || editor.project.node_locked(n.id) {
++        if let Some(weights) = answer.weights.get(&r.slot).filter(|_| n.mesh.is_some()) {
++            if n.morph_weights.len() != weights.len()
++                || !weights.iter().all(|w| w.is_finite())
++                || editor.project.node_locked(n.id)
++            {
 +                return Err("Ключи формы изменились с момента экспорта из Blender.".into());
 +            }
 +            matched_weights.insert(r.slot);
 +        }
 +    }
-+    if matched_bones.len()!=answer.bones.len() || matched_frames.len()!=answer.frames.len() || matched_weights.len()!=answer.weights.len()
-+        || editor.project.node(selected).and_then(|n|n.blender_rig.as_ref()).is_none_or(|r|r.group!=group || r.widget.is_none()) {
++    if matched_bones.len() != answer.bones.len()
++        || matched_frames.len() != answer.frames.len()
++        || matched_weights.len() != answer.weights.len()
++        || editor
++            .project
++            .node(selected)
++            .and_then(|n| n.blender_rig.as_ref())
++            .is_none_or(|r| r.group != group || r.widget.is_none())
++    {
 +        return Err("Структура рига изменилась. Снова откройте текущую позу из Blender.".into());
 +    }
-+    editor.transact("Поза с контроллерами Blender", |project| {
-+        for node in &mut project.nodes {
-+            let Some(r)=node.blender_rig.as_mut().filter(|r|r.group==group) else {continue};
-+            if node.id==selected { r.input=Some(input); }
-+            if let Some(t)=answer.bones.get(&r.slot) { node.transform=*t; }
-+            if let Some(frame)=answer.frames.get(&r.slot) { r.frame=Some(*frame); }
-+            if node.mesh.is_some() {
-+                if let Some(weights)=answer.weights.get(&r.slot) { node.morph_weights.clone_from(weights); }
++    editor
++        .transact("Поза с контроллерами Blender", |project| {
++            for node in &mut project.nodes {
++                let Some(r) = node.blender_rig.as_mut().filter(|r| r.group == group) else {
++                    continue;
++                };
++                if node.id == selected {
++                    r.input = Some(input);
++                }
++                if let Some(t) = answer.bones.get(&r.slot) {
++                    node.transform = *t;
++                }
++                if let Some(frame) = answer.frames.get(&r.slot) {
++                    r.frame = Some(*frame);
++                }
++                if node.mesh.is_some() {
++                    if let Some(weights) = answer.weights.get(&r.slot) {
++                        node.morph_weights.clone_from(weights);
++                    }
++                }
 +            }
-+        }
-+    }).map_err(|e|e.to_string())
++        })
++        .map_err(|e| e.to_string())
 +}
 diff --git a/crates/app/src/rig_link_tests.rs b/crates/app/src/rig_link_tests.rs
 new file mode 100644
-index 0000000..e50f804
+index 0000000..ea78170
 --- /dev/null
 +++ b/crates/app/src/rig_link_tests.rs
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,100 @@
 +use super::*;
-+use glam::{Vec3,Vec2};
-+use poseforge_core::{BlenderRigSource,ControlOutline,Node};
-+use std::sync::Arc;
++use glam::{Vec2, Vec3};
++use poseforge_core::{BlenderRigSource, ControlOutline, Node};
 +use poseforge_render::View;
-+const GROUP:&str="0123456789abcdef0123456789abcdef";
++use std::sync::Arc;
++const GROUP: &str = "0123456789abcdef0123456789abcdef";
 +
 +fn rig() -> Project {
-+    let mut handle=Node::new(1,"Handle");
-+    handle.is_joint=true;
-+    handle.blender_rig=Some(BlenderRigSource {group:GROUP.into(),slot:0,
-+        widget:Some(Arc::new(ControlOutline {vertices:vec![-Vec3::X,Vec3::X],edges:vec![[0,1]],
-+            color:[0.,0.8,1.],translate:true,rotate:true,scale:false})),
-+        frame:Some(Mat4::from_translation(Vec3::Y)),input:None});
-+    let mut driven=Node::new(2,"Driven");
-+    driven.is_joint=true;
-+    driven.blender_rig=Some(BlenderRigSource {group:GROUP.into(),slot:1,widget:None,frame:None,input:None});
-+    Project {nodes:vec![handle,driven],..Default::default()}
++    let mut handle = Node::new(1, "Handle");
++    handle.is_joint = true;
++    handle.blender_rig = Some(BlenderRigSource {
++        group: GROUP.into(),
++        slot: 0,
++        widget: Some(Arc::new(ControlOutline {
++            vertices: vec![-Vec3::X, Vec3::X],
++            edges: vec![[0, 1]],
++            color: [0., 0.8, 1.],
++            translate: true,
++            rotate: true,
++            scale: false,
++        })),
++        frame: Some(Mat4::from_translation(Vec3::Y)),
++        input: None,
++    });
++    let mut driven = Node::new(2, "Driven");
++    driven.is_joint = true;
++    driven.blender_rig = Some(BlenderRigSource {
++        group: GROUP.into(),
++        slot: 1,
++        widget: None,
++        frame: None,
++        input: None,
++    });
++    Project {
++        nodes: vec![handle, driven],
++        ..Default::default()
++    }
 +}
 +
 +fn solved() -> Answer {
-+    let motion=Transform::from_translation(Vec3::X);
-+    Answer {input:Some(motion), bones:BTreeMap::from([(0,motion),(1,motion)]), ..Default::default()}
++    let motion = Transform::from_translation(Vec3::X);
++    Answer {
++        input: Some(motion),
++        bones: BTreeMap::from([(0, motion), (1, motion)]),
++        ..Default::default()
++    }
 +}
 +
 +#[test]
 +fn blender_control_atomic_undo_restores_driven_joints_and_channel_basis() {
-+    let mut e=Editor::new(rig());
-+    let original=e.project.clone();
-+    apply(&mut e,GROUP,1,solved()).unwrap();
-+    let after=e.project.clone();
-+    assert_eq!(after.node(2).unwrap().transform.translation,Vec3::X);
-+    assert!(after.node(1).unwrap().blender_rig.as_ref().unwrap().input.is_some());
++    let mut e = Editor::new(rig());
++    let original = e.project.clone();
++    apply(&mut e, GROUP, 1, solved()).unwrap();
++    let after = e.project.clone();
++    assert_eq!(after.node(2).unwrap().transform.translation, Vec3::X);
++    assert!(after
++        .node(1)
++        .unwrap()
++        .blender_rig
++        .as_ref()
++        .unwrap()
++        .input
++        .is_some());
 +    assert!(e.undo());
-+    assert_eq!(e.project,original);
++    assert_eq!(e.project, original);
 +    assert!(e.redo());
-+    assert_eq!(e.project,after);
-+    let mut bad=solved();
-+    bad.bones.insert(501,Transform::default());
-+    assert!(apply(&mut e,GROUP,1,bad).is_err());
-+    assert_eq!(e.project,after);
++    assert_eq!(e.project, after);
++    let mut bad = solved();
++    bad.bones.insert(501, Transform::default());
++    assert!(apply(&mut e, GROUP, 1, bad).is_err());
++    assert_eq!(e.project, after);
 +}
 +
 +#[test]
 +fn blender_control_hit_matches_offset_outline_and_respects_locked_nodes() {
-+    let mut p=rig();
-+    let v=View {eye: Vec3::new(0.,0.,5.),target:Vec3::ZERO,viewport:[0.,0.,500.,500.],
-+        orthographic:Some(2.),..Default::default()};
-+    let (a,b,_)=crate::bones::project_segment(v.view_projection(),v.viewport,-Vec3::X+Vec3::Y,Vec3::X+Vec3::Y).unwrap();
-+    let point=a.lerp(b,0.27);
-+    let pick=|p:&Project,at:Vec2|crate::bones::BoneOverlay::new(p,&p.evaluated(None,0.).unwrap(),&v,v.viewport).hit(at.to_array());
-+    assert_eq!(pick(&p,point),Some(1));
-+    assert_eq!(pick(&p,Vec2::splat(250.)),None);
-+    p.node_mut(1).unwrap().locked=true;
-+    assert_eq!(pick(&p,point),None);
++    let mut p = rig();
++    let v = View {
++        eye: Vec3::new(0., 0., 5.),
++        target: Vec3::ZERO,
++        viewport: [0., 0., 500., 500.],
++        orthographic: Some(2.),
++        ..Default::default()
++    };
++    let (a, b, _) = crate::bones::project_segment(
++        v.view_projection(),
++        v.viewport,
++        -Vec3::X + Vec3::Y,
++        Vec3::X + Vec3::Y,
++    )
++    .unwrap();
++    let point = a.lerp(b, 0.27);
++    let pick = |p: &Project, at: Vec2| {
++        crate::bones::BoneOverlay::new(p, &p.evaluated(None, 0.).unwrap(), &v, v.viewport)
++            .hit(at.to_array())
++    };
++    assert_eq!(pick(&p, point), Some(1));
++    assert_eq!(pick(&p, Vec2::splat(250.)), None);
++    p.node_mut(1).unwrap().locked = true;
++    assert_eq!(pick(&p, point), None);
 +}
 diff --git a/crates/core/src/blender_controls.rs b/crates/core/src/blender_controls.rs
 new file mode 100644
-index 0000000..3a14a57
+index 0000000..a7cb4d6
 --- /dev/null
 +++ b/crates/core/src/blender_controls.rs
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,49 @@
 +//! Optional editor-only metadata for Blender pose controls. Slots are local to one export.
 +use crate::Transform;
 +use glam::{Mat4, Vec3};
@@ -1110,14 +1515,19 @@ index 0000000..3a14a57
 +
 +impl BlenderRigSource {
 +    pub fn valid(&self) -> bool {
-+        self.group.len() == 32 && self.group.bytes().all(|b| b.is_ascii_hexdigit())
++        self.group.len() == 32
++            && self.group.bytes().all(|b| b.is_ascii_hexdigit())
 +            && self.input.is_none_or(|t| t.is_valid())
 +            && self.frame.is_some() == self.widget.is_some()
 +            && self.frame.is_none_or(|m| m.is_finite())
 +            && self.widget.as_ref().is_none_or(|w| {
-+                (2..=2048).contains(&w.vertices.len()) && (1..=4096).contains(&w.edges.len())
++                (2..=2048).contains(&w.vertices.len())
++                    && (1..=4096).contains(&w.edges.len())
 +                    && w.vertices.iter().all(|v| v.is_finite())
-+                    && w.edges.iter().flatten().all(|&i| (i as usize) < w.vertices.len())
++                    && w.edges
++                        .iter()
++                        .flatten()
++                        .all(|&i| (i as usize) < w.vertices.len())
 +                    && w.color.iter().all(|c| (0.0..=1.0).contains(c))
 +            })
 +    }

@@ -7,6 +7,15 @@ out=work/"reports"
 src=json.loads((out/"source.json").read_text(encoding="utf-8"))
 assert src["blend_sha256"]=="e7f7c95b6416c33d058a5d20d146565cad17d93b219c75843d4e1d41dae69aff"
 cfg=json.loads((work/"locations.json").read_text())
+# Exercise the packaged window with the same live session as the pose tests.
+template=(Path(__file__).resolve().parents[1]/"stability-7"/"window.py").read_text(encoding="utf-8")
+needle='scene = root / "crates/io/tests/fixtures/blender-two-uv.glb"'
+assert needle in template
+harness=work/"window-controls.py"
+harness.write_text(template.replace(needle,'scene = Path(os.environ["ARP_WORK"]) / "controls.glb"'),encoding="utf-8")
+import sys
+os.environ["ARTWORK_QA_PYTHON"]=sys.executable
+os.environ["ARTWORK_QA_WINDOW"]=str(harness)
 cmd=[cfg["blender"],"--background","--factory-startup","--disable-autoexec","--threads","2",cfg["blend"],"--python-exit-code","1","--python",str(Path(__file__).with_name("control_check.py"))]
 with (out/"pose-test.log").open("wb") as stream:
     code=subprocess.run(cmd,stdout=stream,stderr=subprocess.STDOUT,timeout=900).returncode

@@ -112,6 +112,23 @@ def readback(path,tag):
     stop=max((a[1] for a in action_ranges),default=start)
     samples=[start,.5*(start+stop),stop]
     result=cloud(tag,objs,samples)
+    if path.suffix=='.fbx':
+        from io_scene_fbx import parse_fbx
+        raw,_=parse_fbx.parse(str(path))
+        children=lambda o,k:[x for x in o.elems if x.id==k]
+        named=lambda x:x.decode('utf-8','replace').split(chr(0))[0] if isinstance(x,bytes) else x
+        objects=children(raw,b'Objects')[0]
+        names={e.props[0]:[named(e.id),named(e.props[1])] for e in objects.elems if len(e.props)>1}
+        vids=[{'name':names[e.props[0]],'references':{named(x.id):named(x.props[0]) for x in e.elems if x.props and x.id in (b'Filename',b'FileName',b'RelativeFilename')},
+               'embedded_bytes':sum(len(x.props[0]) for x in children(e,b'Content') if x.props and isinstance(x.props[0],bytes))} for e in children(objects,b'Video')]
+        con=[]
+        for e in children(raw,b'Connections')[0].elems:
+            if e.id!=b'C' or len(e.props)<3:continue
+            a,b=names.get(e.props[1]),names.get(e.props[2])
+            if a and b and a[0] in ('Video','Texture','LayeredTexture'):
+                con.append([a,b,[named(x) for x in e.props[3:]]])
+        result['fbx_resources']={'media':vids,'connections':con,'blender_images':[{'name':i.name,'size':list(i.size),'packed':bool(i.packed_file)} for i in bpy.data.images],
+            'blender_materials':{m.name:[[n.image.name,[link.to_socket.name for sock in n.outputs for link in sock.links]] for n in m.node_tree.nodes if n.type=='TEX_IMAGE' and n.image] for m in bpy.data.materials if m.use_nodes}}
     result["action_ranges"]=[[a.name,*list(a.frame_range)] for a in actions]
     result["armatures"]=[{"name":o.name,"bones":len(o.data.bones),"active":o.animation_data.action.name if o.animation_data and o.animation_data.action else None} for o in scene.objects if o.type=="ARMATURE"]
     save("read-"+tag,result)
@@ -144,6 +161,10 @@ def original_export(rig, meshes):
     # Keep authored settings for the ordinary whole-scene test.
     full=run_export("author-default",lambda:bpy.ops.export_scene.artforge(filepath=str(root/"author-default.glb"),open_after=False))
     save("baseline",{"case":"whole original scene, shipped defaults","export":full})
+    if os.environ.get('ARP_FOCUS'):
+        selected=select(meshes,rig)
+        run_export('selected-original',lambda:bpy.ops.export_scene.artforge(filepath=str(root/'selected-original.glb'),selected_only=True,open_after=False))
+        save('original-selection',{'selected':selected,'current_frame':scene.frame_current,'frame_range':[scene.frame_start,scene.frame_end]})
 
 def test_clip(rig,meshes):
     selected=select(meshes,rig)

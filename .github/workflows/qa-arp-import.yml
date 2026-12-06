@@ -8,6 +8,8 @@ permissions:
   actions: read
 jobs:
   import:
+    env:
+      ARP_FOCUS: "1"
     runs-on: windows-2022
     timeout-minutes: 75
     steps:

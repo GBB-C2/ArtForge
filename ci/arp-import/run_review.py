@@ -121,6 +121,93 @@ def gui(tag,path):
     os.environ['ARP_TEST_FILE']=str(path)
     return run("gui-"+tag,[sys.executable,harness,pkg,out/("window-"+tag)],140)
 
+def unpack_glb(path):
+    raw=path.read_bytes()
+    n=struct.unpack_from("<I",raw,12)[0]
+    return json.loads(raw[20:20+n]),raw[20+n:]
+
+def write_doc(path,doc,chunks):
+    data=json.dumps(doc,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode()
+    data+=b' '*(-len(data)%4)
+    path.write_bytes(struct.pack('<4sIII4s',b'glTF',2,20+len(data)+len(chunks),len(data),b'JSON')+data+chunks)
+
+def by_object(tag_a,tag_b):
+    output={}
+    for left,right in [(tag_a,tag_b),(tag_b,tag_a)]:
+        la=np.load(root/(left+'.npz'))
+        rb=np.load(root/(right+'.npz'))
+        meta=asjson(out/('probe-motion.json' if left=='reference' else 'read-'+left+'.json'))
+        points=la['p1'];target=rb['p1'];tree=cKDTree(target)
+        cursor=0;rows=[]
+        for name,count in meta['objects']:
+            part=points[cursor:cursor+count];cursor+=count
+            dist=tree.query(part,k=1)[0]
+            rows.append({'mesh':name,'vertices':count,'max':float(dist.max()),'p95':float(np.quantile(dist,.95)),
+                         'max_at':part[dist.argmax()].tolist(),'bounds':[part.min(axis=0).tolist(),part.max(axis=0).tolist()]})
+        output[left+'_to_'+right]=rows
+    return output
+
+def focus():
+    res={}
+    res['blender']=launch_blender('blender-focus',['build'])
+    raw=root/'author-default.glb'
+    d,bin=unpack_glb(raw)
+    suspects=[]
+    for i,n in enumerate(d.get('nodes',[])):
+        s=np.array(n.get('scale',[1,1,1]),dtype=float)
+        m=n.get('matrix')
+        if m is not None:s=np.linalg.norm(np.array(m).reshape((4,4))[:3,:3],axis=1)
+        if np.min(np.abs(s))<=1e-7:
+            suspects.append({'i':i,'node':dict(n),'scales':s.tolist()})
+            if m is None:n['scale']=[float(v) if abs(v)>1e-7 else (-1e-6 if v<0 else 1e-6) for v in s]
+            else:
+                mm=np.array(m).reshape((4,4)).astype(float)
+                for k,v in enumerate(s):
+                    if v<=1e-7:
+                        if v>1e-20:mm[k,:3]*=1e-6/v
+                        else:mm[k,:3]=np.eye(3)[k]*1e-6
+                n['matrix']=mm.flatten().tolist()
+    put('label-scales',suspects)
+    fixed=root/'labels-with-small-scale.glb'
+    write_doc(fixed,d,bin)
+    for name,p in [('full',raw),('labels-with-small-scale',fixed),('selected-original',root/'selected-original.glb')]:
+        res[name]=run('focus-import-'+name,[exe,'--import-report',p],180,True)
+    res['full_blender_read']=launch_blender('original-blender-reader',['read',str(raw),'original-whole'])
+    fixed_eye=np.array([1.37,1.20,1.65]);target=np.array([-.06,.56,.05])
+    axis=fixed_eye-target;axis/=np.linalg.norm(axis);x=np.cross([0,1,0],axis);x/=np.linalg.norm(x);y=np.cross(axis,x)
+    matrix=np.eye(4);matrix[:3,:3]=np.array([x,y,axis]).T;matrix[:3,3]=fixed_eye
+    cameras={}
+    for tag in ('bridge','motion','author-fbx'):
+        ext='glb' if tag=='bridge' else 'fbx'
+        src_asset=root/(tag+'.'+ext);edited=root/(tag+'-editor.glb')
+        res['export-'+tag]=run('focus-export-'+tag,[exe,'--export-glb',src_asset,edited],200)
+        for label,p in [(tag,src_asset),(tag+'-editor',edited)]:
+            res['read-'+label]=launch_blender('focus-read-'+label,['read',str(p),label])
+        if (root/(tag+'.npz')).exists() and (root/(tag+'-editor.npz')).exists():
+            put('parts-'+tag,by_object(tag,tag+'-editor'))
+        if tag!='author-fbx' and (root/(tag+'.npz')).exists():put('parts-reference-'+tag,by_object('reference',tag))
+        if not edited.is_file():continue
+        cd,pack=unpack_glb(edited);nodes=cd['nodes'];cameras[tag]={'cameras':cd.get('cameras',[]),'nodes_with_camera':[n.copy() for n in nodes if 'camera' in n]}
+        if tag=='motion':
+            res['render-default-editor']=run('render-default-editor',[exe,'--render',edited,out/'motion-default-editor.png','512','512','0.0666666667','--transparent'],120)
+        for n in nodes:n.pop('camera',None)
+        cd['cameras']=[{'type':'perspective','perspective':{'yfov':.62,'znear':.02,'zfar':60.}}]
+        cd['scenes'][cd.get('scene',0)]['nodes'].append(len(nodes))
+        nodes.append({'name':'QA fixed camera', 'camera':0, 'matrix':matrix.T.flatten().tolist()})
+        fixed_path=root/(tag+'-fixed-camera.glb')
+        write_doc(fixed_path,cd,pack)
+        for frame,t in [('rest','0'),('pose','0.0666666667')]:
+            pic=out/(tag+'-fixed-'+frame+'.png')
+            res['fixed-'+tag+'-'+frame]=run('render-fixed-'+tag+'-'+frame,[exe,'--render',fixed_path,pic,'512','512',t,'--transparent'],120)
+    put('source-cameras',cameras)
+    put('focus-outcomes',res)
+
+if os.environ.get('ARP_FOCUS'):
+    focus()
+    sys.exit(0)
+
+
+
 outcomes={}
 outcomes["blend_open"]=run("direct-blend",[exe,"--import-report",src],json_output=True)
 outcomes["blender"]=launch_blender("blender-source",["build"])

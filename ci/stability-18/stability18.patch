@@ -1,0 +1,940 @@
+diff --git a/crates/app/src/dropdown.rs b/crates/app/src/dropdown.rs
+index 7d78546..185947d 100644
+--- a/crates/app/src/dropdown.rs
++++ b/crates/app/src/dropdown.rs
+@@ -126,7 +126,7 @@ fn labels(kind: DropdownKind, project: &poseforge_core::Project) -> Vec<String>
+             .chain(project.collections.iter().map(|c| c.name.clone()))
+             .collect();
+     }
+-    if let DropdownKind::ScatterObject(owner,_)=kind {
++    if let DropdownKind::ScatterObject(owner,_) | DropdownKind::TargetMesh(owner,_)=kind {
+         return std::iter::once("Не выбран".to_string()).chain(project.nodes.iter().filter(|n|n.id!=owner && n.mesh.is_some()).map(|n|format!("{} · №{}",n.name,n.id))).collect();
+     }
+     if let DropdownKind::ArrayCurve(..)=kind {
+@@ -142,7 +142,7 @@ fn labels(kind: DropdownKind, project: &poseforge_core::Project) -> Vec<String>
+         DropdownKind::MotionPathSettings => vec!["Метки времени","Ручки Безье","Линейная траектория","Траектория Безье"],
+         DropdownKind::CableType=>poseforge_core::CableKind::ALL.into_iter().map(|k|k.label()).collect(),
+         DropdownKind::CameraEffectAdd => CameraEffects::LABELS.to_vec(),
+-        DropdownKind::ModifierFolders(..) | DropdownKind::MoveToModifierFolder(..) | DropdownKind::ArrayCurve(..)|DropdownKind::ScatterObject(..) => unreachable!(),
++        DropdownKind::ModifierFolders(..) | DropdownKind::MoveToModifierFolder(..) | DropdownKind::ArrayCurve(..)|DropdownKind::ScatterObject(..)|DropdownKind::TargetMesh(..) => unreachable!(),
+         DropdownKind::WrapProfile(..)=>vec!["Цепь","Верёвка","Щупальце"],
+         DropdownKind::WrapSide(..)=>poseforge_core::WrapSide::ALL.into_iter().map(|side|side.label()).collect(),
+         DropdownKind::WrapDirection(..)=>poseforge_core::WrapDirection::ALL.into_iter().map(|dir|dir.label()).collect(),
+@@ -290,6 +290,7 @@ impl App {
+         let settings = self.editor.project.render_settings;
+         match kind {
+             DropdownKind::CableType=>self.cable_dropdown_target().and_then(|(_,s)|poseforge_core::CableKind::ALL.iter().position(|&k|k==s.kind)),
++            DropdownKind::TargetMesh(n,id)=>{let target=self.editor.project.node(n)?.modifiers.iter().find(|m|m.id==id)?.settings.mesh_target(); Some(target.and_then(|v|scatter_objects(&self.editor.project,n).iter().position(|&i|i==v)).map_or(0,|i|i+1))},
+             DropdownKind::WrapProfile(n,id)|DropdownKind::WrapSide(n,id)|DropdownKind::WrapDirection(n,id)|DropdownKind::ScatterType(n,id)|DropdownKind::ScatterObject(n,id)=>{
+                 let effect=self.editor.project.node(n)?.modifiers.iter().find(|m|m.id==id)?.surface_effect()?;
+                 use poseforge_core::{WrapProfile as W,ScatterSource as S};
+@@ -482,7 +483,7 @@ impl App {
+             Target::Scene => true,
+             Target::SurfaceRow{node,row,sources} => self.surface.tab==8 && self.modifier_context_owner()==Some(node.id) && self.modifier_editable(node.id)
+                 && self.editor.project.node(node.id)==Some(node) && self.selected_modifier().is_some_and(|(_,m)|m.id==*row)
+-                && (!matches!(dropdown.kind,DropdownKind::ScatterObject(..)) || *sources==scatter_objects(&self.editor.project,node.id)),
++                && (!matches!(dropdown.kind,DropdownKind::ScatterObject(..)|DropdownKind::TargetMesh(..)) || *sources==scatter_objects(&self.editor.project,node.id)),
+             Target::Array {node,modifier,curves}=>self.surface.tab==8 && self.modifier_context_owner()==Some(node.id) && self.modifier_editable(node.id)
+                 && self.editor.project.node(node.id)==Some(node) && self.selected_modifier().is_some_and(|(owner,m)|owner==node.id && m.id==*modifier)
+                 && *curves==self.editor.project.nodes.iter().filter(|n|n.curve.is_some()).map(|n|n.id).collect::<Vec<_>>(),
+@@ -599,11 +600,11 @@ impl App {
+                 let Some((node,effects))=self.selected_camera_effects() else {return;};
+                 Target::CameraEffects {node,effects}
+             },
+-            DropdownKind::WrapProfile(owner,row)|DropdownKind::WrapSide(owner,row)|DropdownKind::WrapDirection(owner,row)|DropdownKind::ScatterType(owner,row)|DropdownKind::ScatterObject(owner,row)=>{
++            DropdownKind::WrapProfile(owner,row)|DropdownKind::WrapSide(owner,row)|DropdownKind::WrapDirection(owner,row)|DropdownKind::ScatterType(owner,row)|DropdownKind::ScatterObject(owner,row)|DropdownKind::TargetMesh(owner,row)=>{
+                 let Some(node)=self.editor.project.node(owner).filter(|_|self.modifier_editable(owner)) else{return;};
+-                if self.surface.tab!=8 || self.modifier_context_owner()!=Some(owner) || !node.modifiers.iter().any(|m|m.id==row && m.surface_effect().is_some()) {return;}
++                if self.surface.tab!=8 || self.modifier_context_owner()!=Some(owner) || !node.modifiers.iter().any(|m|m.id==row && (m.surface_effect().is_some() || matches!(kind,DropdownKind::TargetMesh(..)) && matches!(m.settings,poseforge_core::ModifierSettings::ShapeBlend{..}|poseforge_core::ModifierSettings::MeshBridge{..}))) {return;}
+                 self.procedural.selected=Some((owner,row));
+-                Target::SurfaceRow{node:node.clone(),row,sources:if matches!(kind,DropdownKind::ScatterObject(..)){scatter_objects(&self.editor.project,owner)}else{vec![]}}
++                Target::SurfaceRow{node:node.clone(),row,sources:if matches!(kind,DropdownKind::ScatterObject(..)|DropdownKind::TargetMesh(..)){scatter_objects(&self.editor.project,owner)}else{vec![]}}
+             }
+             DropdownKind::ArrayMode(owner,id)|DropdownKind::ArrayCurve(owner,id)=> {
+                 let Some(node)=self.editor.project.node(owner).filter(|n|self.modifier_editable(n.id)) else {return;};
+@@ -778,6 +779,7 @@ impl App {
+                 .map(|&v|Action::Modifier(crate::ui::ModifierAction::WrapDirection(n,id,v))),
+             DropdownKind::ScatterType(n,id)=>[poseforge_core::ScatterSource::Flowers,poseforge_core::ScatterSource::Pebbles,poseforge_core::ScatterSource::Grass,poseforge_core::ScatterSource::Object(None)].get(index)
+                 .map(|&v|Action::Modifier(crate::ui::ModifierAction::Scatter(n,id,v))),
++            DropdownKind::TargetMesh(n,id)=>match &dropdown.target {Target::SurfaceRow{sources,..} if index<=sources.len()=>Some(Action::Modifier(crate::ui::ModifierAction::Target(n,id,index.checked_sub(1).and_then(|i|sources.get(i)).copied()))),_=>None},
+             DropdownKind::ScatterObject(n,id)=>match &dropdown.target {Target::SurfaceRow{sources,..} if index<=sources.len()=>{
+                 Some(Action::Modifier(crate::ui::ModifierAction::Scatter(n,id,poseforge_core::ScatterSource::Object(index.checked_sub(1).and_then(|i|sources.get(i)).copied()))))
+             },_=>None},
+diff --git a/crates/app/src/icons.rs b/crates/app/src/icons.rs
+index 5deb71b..934f436 100644
+--- a/crates/app/src/icons.rs
++++ b/crates/app/src/icons.rs
+@@ -167,6 +167,7 @@ impl Icon {
+         match kind {
+             Mirror => Self::Mirror, Array => Self::ModelArray, Subdivision => Self::Subdivide,
+             Solidify => Self::Thickness, Bevel => Self::Bevel,
++            ShapeBlend=>Self::Scale, MeshBridge=>Self::ChainLinks,
+             Web=>Self::Web, Bend=>Self::Bend, Wave=>Self::Wave,
+             Twist=>Self::Twist,Taper=>Self::Taper,Flowers => Self::Scatter, Chains => Self::ChainLinks, Symbiote => Self::LiquidFilm,
+         }
+diff --git a/crates/app/src/modifier_controls.rs b/crates/app/src/modifier_controls.rs
+index 701f4d6..58f43f4 100644
+--- a/crates/app/src/modifier_controls.rs
++++ b/crates/app/src/modifier_controls.rs
+@@ -20,6 +20,8 @@ fn surface_parameter(effect: poseforge_core::SpecialEffect, field: u8) -> Option
+ 
+ fn primary_parameter(settings: &S) -> (&'static str, f64, SliderRange) {
+     match *settings {
++        S::ShapeBlend{factor,..} => ("Переход, %",f64::from(factor)*100.,SliderRange::new(0.,100.,1.)),
++        S::MeshBridge{radius,..} => ("Радиус, м",radius.into(),SliderRange::new(0.001,1_f64.max(f64::from(radius)),0.001)),
+         S::Surface(effect) => surface_parameter(effect, 1).unwrap(),
+         S::Bend{offset,..}=>("Изгиб, м",offset.into(),SliderRange::new(-10.,10.,0.01)),
+         S::Wave{amplitude,..}=>("Амплитуда, м",amplitude.into(),SliderRange::new(-10.,10.,0.01)),
+@@ -41,6 +43,7 @@ fn parameter(settings: &S, field: u8) -> Option<(f64, SliderRange)> {
+     if let S::Surface(effect) = *settings { return surface_parameter(effect, field).map(|(_,v,r)| (v,r)); }
+     if field == 1 { let (_,v,r) = primary_parameter(settings); return Some((v,r)); }
+     let (value,min,max,step): (f32,f32,f32,f32) = match (*settings,field) {
++        (S::MeshBridge{sides,..},2) => (sides as f32,3.,64.,1.),
+         (S::Wave{cycles,..},2) => (cycles,0.25,12.,0.05),
+         (S::Wave{phase_deg,..},3) => (phase_deg,-180.,180.,1.),
+         (S::Array {offset,..},2..=4) => (offset[(field-2) as usize],-10.,10.,0.01),
+@@ -74,6 +77,7 @@ fn card_height(modifier: &MeshModifier, expanded: bool) -> f32 {
+         }
+         S::Bend{..} | S::Taper{..} | S::Twist{..} | S::Mirror{..} => 30. + 32.,
+         S::Wave{..} => 30. + 3. * 32.,
++        S::ShapeBlend{..} => 64., S::MeshBridge{..} => 96.,
+         S::Array{..} => 34. + 4. * 32.,
+         S::RadialArray{..} => 34. + 30. + 32. + 3. * 32.,
+         S::CurveArray{follow,..} => 34. + 34. + 32. + if follow {4.} else {3.} * 32.,
+@@ -507,7 +511,7 @@ impl App {
+         }
+         let owner = match action {
+             M::Add(_) => self.modifier_context_owner(),
+-            M::PaintMask(n,_) | M::ClearMask(n,_) | M::Toggle(n, _)
++            M::Target(n,_,_) | M::PaintMask(n,_) | M::ClearMask(n,_) | M::Toggle(n, _)
+             | M::Remove(n, _)
+             | M::Field(n, _, _)
+             | M::Axis(n, _, _)
+@@ -615,7 +619,7 @@ impl App {
+             }
+             _ => {
+                 let id = match action {
+-                    M::Toggle(_, id)
++                    M::Target(_,id,_) | M::Toggle(_, id)
+                     | M::Field(_, id, _)
+                     | M::Axis(_, id, _)
+                     | M::OriginMode(_,id,_) | M::Wrap(_,id,_) | M::Scatter(_,id,_) | M::ArrayRegion(_,id,_) | M::Bloom(_,id) | M::Orientation(_,id,_)
+@@ -663,6 +667,7 @@ impl App {
+                     M::Wrap(_,_,profile)=>match &mut modifier.settings {
+                         S::Surface(e) if e.kind==poseforge_core::SpecialKind::Chains=>e.wrap=profile,_=>return,
+                     },
++                    M::Target(_,_,target)=> {if let Some(slot)=modifier.settings.mesh_target_mut(){*slot=target;}else{return;}},
+                     M::Scatter(_,_,source)=>match &mut modifier.settings {
+                         S::Surface(e) if e.kind==poseforge_core::SpecialKind::Flowers=>e.scatter=source,_=>return,
+                     },
+@@ -824,6 +829,9 @@ impl App {
+                 let (_, _, min, max, _) = effect.parameter(p);
+                 effect.set(p, number(min,max)?).map_err(|e|e.to_string())?;
+             }
++            S::ShapeBlend{factor,..} if field==1=>*factor=number(0.,100.)?*0.01,
++            S::MeshBridge{radius,..} if field==1=>*radius=number(0.001,1000.)?,
++            S::MeshBridge{sides,..} if field==2=>*sides=number(3.,64.)?.round() as u16,
+             S::Bend{offset,..} if field==1=>*offset=number(-10000.,10000.)?,
+             S::Wave{amplitude,..} if field==1=>*amplitude=number(-10000.,10000.)?,
+             S::Wave{cycles,..} if field==2=>*cycles=number(0.25,12.)?,
+@@ -1134,6 +1142,14 @@ impl App {
+                 y+=32.;
+             }
+             let fields: Vec<(&str, u8)> = match modifier.settings {
++                S::ShapeBlend{target,..}|S::MeshBridge{target,..}=>{
++                    let label=target.and_then(|id|self.editor.project.node(id)).map_or("Целевой меш…",|n|n.name.as_str());
++                    if enabled {self.draw_dropdown_button(u,[x,y,w,28.],DropdownKind::TargetMesh(node.id,id),label);}
++                    else {u.disabled_button([x,y,w,28.],label);}
++                    y+=32.;
++                    if matches!(modifier.settings,S::ShapeBlend{..}) {vec![("Переход, %",1)]}
++                    else {vec![("Радиус, м",1),("Стороны",2)]}
++                }
+                 S::Surface(effect) => {
+                     use poseforge_core::{WrapProfile as W,ScatterSource as G,SpecialKind as E};
+                     if modifier.supports_mask() {
+@@ -1336,7 +1352,7 @@ impl App {
+         };
+         u.fitted_label([x, y, w, 18.], status, 10., p.muted);
+         y += 22.;
+-        button(u, [x, y, w, 28.], "Применить весь стек к мешу", Action::Modifier(M::Apply(node.id)), false);
++
+     }
+ }
+ fn field_value(m: &MeshModifier, field: u8) -> String {
+diff --git a/crates/app/src/ui.rs b/crates/app/src/ui.rs
+index 8a929ad..6ce59dd 100644
+--- a/crates/app/src/ui.rs
++++ b/crates/app/src/ui.rs
+@@ -301,7 +301,7 @@ pub enum DropdownKind {
+     MoveToModifierFolder(u64, bool),
+     SurfaceModifierAdd,
+     ArrayMode(u64,u64),
+-    ArrayCurve(u64,u64), WrapProfile(u64,u64), ScatterType(u64,u64), ScatterObject(u64,u64),
++    ArrayCurve(u64,u64), WrapProfile(u64,u64), ScatterType(u64,u64), ScatterObject(u64,u64), TargetMesh(u64,u64),
+     WrapSide(u64,u64), WrapDirection(u64,u64),
+     Accent,
+     ReflectionSamples,
+@@ -656,7 +656,7 @@ pub enum OpticalEdit { Add, Value, Toggle, Reset, Apply, Remove }
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum ModifierAction {
+-    PaintMask(u64,u64), ClearMask(u64,u64),
++    Target(u64,u64,Option<u64>), PaintMask(u64,u64), ClearMask(u64,u64),
+     OriginMode(u64,u64,bool),
+     Expand(u64,u64), Animate(u64,u64), Bloom(u64,u64), ApplyRow(u64,u64), PickCurve(u64,u64), Orientation(u64,u64,bool),
+     Add(poseforge_core::ModifierKind), Select(u64,u64), Toggle(u64,u64), Remove(u64,u64),
+diff --git a/crates/core/src/curve_modifiers.rs b/crates/core/src/curve_modifiers.rs
+index e22b01f..805ff6f 100644
+--- a/crates/core/src/curve_modifiers.rs
++++ b/crates/core/src/curve_modifiers.rs
+@@ -24,6 +24,8 @@ pub struct CurveModifier {
+     pub id: u64,
+     pub enabled: bool,
+     pub kind: CurveModifierKind,
++    #[serde(default, skip_serializing_if="String::is_empty")]
++    pub name: String,
+     pub amount: f32,
+     pub count: u32,
+     #[serde(default, skip_serializing_if = "zero_phase")]
+@@ -37,7 +39,10 @@ impl CurveModifier {
+             CurveModifierKind::OffsetZ=>(0.25,1), CurveModifierKind::FlattenZ=>(1.,1),
+             CurveModifierKind::Scale=>(1.25,1), CurveModifierKind::Mesh=>(0.05,8),
+             CurveModifierKind::Trim=>(0.,75), CurveModifierKind::Ribbon=>(0.1,0)};
+-        Self{id,folder:None,kind,enabled:true,amount,count,phase_deg:0.}
++        Self{id,folder:None,kind,name:String::new(),enabled:true,amount,count,phase_deg:0.}
++    }
++    pub fn label(&self) -> &str {
++        if self.name.is_empty() { self.kind.label() } else { &self.name }
+     }
+     pub fn fields(&self)->Vec<(u8,&'static str,f32,f32,f32,f32)> {
+         use CurveModifierKind::*;
+@@ -196,14 +201,17 @@ impl CurveData {
+                 CurveModifierKind::Trim => (1..=100).contains(&m.count) && m.amount.fract() == 0.
+                     && (0.0..m.count as f32).contains(&m.amount),
+             };
+-            if m.id==0 || !ids.insert(m.id) || !m.amount.is_finite() || !(-180.0..=180.).contains(&m.phase_deg) || !parameters_ok {return Err(invalid());}
++            if m.name.chars().count()>80 || m.name.chars().any(char::is_control) || m.id==0 || !ids.insert(m.id) || !m.amount.is_finite() || !(-180.0..=180.).contains(&m.phase_deg) || !parameters_ok {return Err(invalid());}
+         }
+         Ok(())
+     }
+     pub fn add_curve_modifier(&mut self, kind:CurveModifierKind)->Result<u64,CoreError>{
+         if self.modifiers.len()>=16 {return Err(invalid());}
+         let id=self.modifiers.iter().map(|m|m.id).max().unwrap_or(0).checked_add(1).ok_or_else(invalid)?;
+-        self.modifiers.push(CurveModifier::new(id,kind));Ok(id)
++        let mut row=CurveModifier::new(id,kind);
++        let name=crate::modifier_tree::numbered_name(kind.label(),self.modifiers.iter().map(|m|m.label()));
++        if name!=kind.label() {row.name=name;}
++        self.modifiers.push(row);Ok(id)
+     }
+     pub fn evaluated_curve(&self)->Result<Self,CoreError>{
+         self.bake_prefix(self.modifiers.len())
+@@ -217,7 +225,7 @@ impl CurveData {
+         self.validate()?;
+         let mut curve=self.clone();
+         let mut rows=std::mem::take(&mut curve.modifiers);
+-        for m in rows.drain(..end).filter(|m|m.enabled) {m.apply(&mut curve)?;curve.validate()?;}
++        for m in rows.drain(..end).filter(|m|m.enabled && self.folder_appearance.shows(m.folder)) {m.apply(&mut curve)?;curve.validate()?;}
+         curve.modifiers=rows;
+         Ok(curve)
+     }
+diff --git a/crates/core/src/curves.rs b/crates/core/src/curves.rs
+index 86b8da8..48c5e58 100644
+--- a/crates/core/src/curves.rs
++++ b/crates/core/src/curves.rs
+@@ -45,11 +45,14 @@ pub struct CurveData {
+     /// Root positions keep empty stack folders between their neighbors.
+     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+     pub modifier_folder_positions: std::collections::BTreeMap<u64, usize>,
++    #[serde(default, skip_serializing_if="crate::modifier_tree::FolderAppearance::is_empty")]
++    pub folder_appearance: crate::modifier_tree::FolderAppearance,
++
+ }
+ impl Default for CurveData {
+     fn default() -> Self {
+         Self { points: vec![[-1., 0., 0.], [1., 0., 0.]], interpolation: CurveInterpolation::Smooth,
+-            preserved_interpolation: None, wire_output: false, closed: false, resolution: 12, geometry: None, modifiers: Vec::new(), modifier_folders: Default::default(), modifier_folder_positions: Default::default() }
++            preserved_interpolation: None, wire_output: false, closed: false, resolution: 12, geometry: None, modifiers: Vec::new(), modifier_folders: Default::default(), modifier_folder_positions: Default::default(), folder_appearance: Default::default() }
+     }
+ }
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -144,7 +147,7 @@ impl CurveData {
+     }
+ 
+     fn surface_profile(&self) -> Option<CurveProfile> {
+-        self.modifiers.iter().rev().filter(|row| row.enabled).find_map(|row| match row.kind {
++        self.modifiers.iter().rev().filter(|row| row.enabled && self.folder_appearance.shows(row.folder)).find_map(|row| match row.kind {
+             crate::CurveModifierKind::Ribbon => Some(CurveProfile::Ribbon),
+             crate::CurveModifierKind::Mesh => Some(CurveProfile::Tube),
+             _ => None,
+@@ -217,7 +220,7 @@ impl CurveData {
+     }
+     /// Points and closure must describe the same evaluated path after trimming.
+     pub fn sampled_path(&self) -> Result<(Vec<Vec3>, bool), CoreError> {
+-        if self.modifiers.iter().any(|m| m.enabled) {
++        if self.modifiers.iter().any(|m| m.enabled && self.folder_appearance.shows(m.folder)) {
+             let curve = self.evaluated_curve()?;
+             return Ok((curve.raw_samples()?, curve.closed));
+         }
+@@ -413,7 +416,7 @@ impl Editor {
+         if previous == &curve { return Ok(()); }
+         if same_controls && curve.shape_interpolation() == previous.shape_interpolation()
+             && curve.geometry == previous.geometry && curve.has_mesh_output() == previous.has_mesh_output()
+-            && curve.modifiers.iter().filter(|row| row.enabled).eq(previous.modifiers.iter().filter(|row| row.enabled)) {
++            && curve.modifiers.iter().filter(|row| row.enabled && curve.folder_appearance.shows(row.folder)).eq(previous.modifiers.iter().filter(|row| row.enabled && previous.folder_appearance.shows(row.folder))) {
+             curve.validate()?;
+             return self.transact("Изменить кривую", move |p| p.node_mut(id).unwrap().curve = Some(curve));
+         }
+diff --git a/crates/core/src/document.rs b/crates/core/src/document.rs
+index 9a7f883..1ec0ea7 100644
+--- a/crates/core/src/document.rs
++++ b/crates/core/src/document.rs
+@@ -103,6 +103,9 @@ pub struct Node {
+     /// Root positions keep empty stack folders between their neighbors.
+     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+     pub modifier_folder_positions: std::collections::BTreeMap<u64, usize>,
++    #[serde(default, skip_serializing_if="crate::modifier_tree::FolderAppearance::is_empty")]
++    pub folder_appearance: crate::modifier_tree::FolderAppearance,
++
+     /// The folder's editable modifier stack. Its input is sampled from current members.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub modifier_folder: Option<u64>,
+@@ -176,7 +179,7 @@ impl Node {
+             rest_transform: None,
+             material_layers: Vec::new(),
+             modifiers: Vec::new(),
+-            modifier_folders: Default::default(), modifier_folder_positions: Default::default(),
++            modifier_folders: Default::default(), modifier_folder_positions: Default::default(), folder_appearance: Default::default(),
+             modifier_folder: None,
+             folder_sources: Vec::new(),
+             modifier_input: None,
+@@ -1587,6 +1590,7 @@ impl Project {
+                 for m in &mut n.modifiers {if let crate::ModifierSettings::Surface(ref mut e)=m.settings {
+                     if let crate::ScatterSource::Object(Some(old))=e.scatter {e.scatter=crate::ScatterSource::Object(Some(*map.get(&old).unwrap_or(&old)));}
+                 }}
++                for m in &mut n.modifiers {if let Some(t)=m.settings.mesh_target_mut(){*t=t.map(|id|map.get(&id).copied().unwrap_or(id));}}
+                 for modifier in &mut n.modifiers {if let crate::ModifierSettings::CurveArray {curve,..}=&mut modifier.settings {*curve=curve.map(|id|map.get(&id).copied().unwrap_or(id));}}
+                 n.folder_sources=n.folder_sources.iter().filter_map(|id|map.get(id).copied()).collect();
+                 if let Some(binding) = &mut n.curve_binding { binding.curve = map.get(&binding.curve).copied().unwrap_or(binding.curve); }
+diff --git a/crates/core/src/editor.rs b/crates/core/src/editor.rs
+index e77d23a..b032e7b 100644
+--- a/crates/core/src/editor.rs
++++ b/crates/core/src/editor.rs
+@@ -226,6 +226,7 @@ impl Editor {
+             && !live_meshes.contains(&node.id)).map(|n| n.id).collect();
+         if !lost_meshes.is_empty() {
+             for node in &mut self.project.nodes {
++                for m in &mut node.modifiers {if let Some(t)=m.settings.mesh_target_mut(){if t.is_some_and(|id|lost_meshes.contains(&id)){*t=None;}}}
+                 node.collision_targets.remove(&lost_meshes);
+                 for row in &mut node.modifiers {if let crate::ModifierSettings::Surface(ref mut e)=row.settings {
+                     if matches!(e.scatter,crate::ScatterSource::Object(Some(id)) if lost_meshes.contains(&id)) {
+diff --git a/crates/core/src/folder_modifiers.rs b/crates/core/src/folder_modifiers.rs
+index 7986aff..06ad5e7 100644
+--- a/crates/core/src/folder_modifiers.rs
++++ b/crates/core/src/folder_modifiers.rs
+@@ -434,7 +434,7 @@ impl FolderRuntime {
+         let mut order: Vec<_> = p
+             .nodes
+             .iter()
+-            .filter(|n| n.modifier_folder.is_some() && n.modifiers.iter().any(|m| m.enabled))
++            .filter(|n| n.modifier_folder.is_some() && n.modifiers.iter().any(|m| m.enabled && n.folder_appearance.shows(m.folder)))
+             .map(|n| (n.modifier_folder.unwrap(), n.id))
+             .collect();
+         let active: BTreeSet<_> = order.iter().map(|&(_, owner)| owner).collect();
+diff --git a/crates/core/src/lib.rs b/crates/core/src/lib.rs
+index ff60251..3f670f2 100644
+--- a/crates/core/src/lib.rs
++++ b/crates/core/src/lib.rs
+@@ -37,6 +37,7 @@ pub mod modifier_tree;
+ mod array_selection;
+ pub use array_selection::ArraySelection;
+ mod modifier_geometry;
++mod paired_modifiers;
+ mod advanced_modifiers;
+ mod advanced_bridge;
+ mod knife_stroke;
+diff --git a/crates/core/src/modifier_geometry.rs b/crates/core/src/modifier_geometry.rs
+index f0e3954..248443e 100644
+--- a/crates/core/src/modifier_geometry.rs
++++ b/crates/core/src/modifier_geometry.rs
+@@ -28,7 +28,7 @@ pub(crate) fn topology(mesh: &Mesh) -> MeshTopology {
+         primitive: None,
+     }
+ }
+-fn finish(
++pub(crate) fn finish(
+     mut mesh: Mesh,
+     groups: &[u64],
+     cancel: &AtomicBool,
+@@ -162,6 +162,7 @@ pub(crate) fn apply(
+             let frames=crate::array_selection::radial_frames(count,axis,radius,angle,rotate);
+             crate::advanced_modifiers::copies(source,&frames,groups,cancel)
+         }
++        ModifierSettings::ShapeBlend{..} | ModifierSettings::MeshBridge{..} => Ok(source.clone()),
+         ModifierSettings::CurveArray {..} => Err(error("Выберите кривую для массива")),
+         ModifierSettings::Mirror { axis, plane } => copies(
+             source,
+diff --git a/crates/core/src/modifier_tree.rs b/crates/core/src/modifier_tree.rs
+index 803e94f..e88d67a 100644
+--- a/crates/core/src/modifier_tree.rs
++++ b/crates/core/src/modifier_tree.rs
+@@ -1,6 +1,31 @@
+ //! Order of folder headers and their children in an object's modifier stack.
+ use std::collections::{BTreeMap, BTreeSet};
+ 
++#[derive(Clone, Default, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
++pub struct FolderAppearance {
++    #[serde(default, skip_serializing_if="BTreeSet::is_empty")]
++    pub hidden: BTreeSet<u64>,
++    #[serde(default, skip_serializing_if="BTreeMap::is_empty")]
++    pub colors: BTreeMap<u64, [u8; 3]>,
++}
++impl FolderAppearance {
++    pub fn is_empty(&self) -> bool { self.hidden.is_empty() && self.colors.is_empty() }
++    pub fn shows(&self, folder: Option<u64>) -> bool { folder.is_none_or(|id| !self.hidden.contains(&id)) }
++}
++
++pub fn numbered_name<'a>(base: &str, existing: impl Iterator<Item=&'a str>) -> String {
++    let names: BTreeSet<_> = existing.collect();
++    if !names.contains(base) { return base.to_owned(); }
++    let stem=base.rsplit_once(' ').filter(|(_, suffix)| suffix.parse::<u32>().is_ok()).map_or(base, |(stem,_)|stem);
++    for n in 2u32.. {
++        let suffix=format!(" {n}");
++        let stem: String=stem.chars().take(80-suffix.len()).collect();
++        let name=format!("{stem}{suffix}");
++        if !names.contains(name.as_str()) { return name; }
++    }
++    unreachable!()
++}
++
+ #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+ pub enum Item { Folder(u64), Row(u64) }
+ 
+diff --git a/crates/core/src/modifiers.rs b/crates/core/src/modifiers.rs
+index 349e805..b91c03d 100644
+--- a/crates/core/src/modifiers.rs
++++ b/crates/core/src/modifiers.rs
+@@ -30,9 +30,11 @@ pub enum ModifierKind {
+     Bend,
+     Wave,
+     Web,
++    ShapeBlend,
++    MeshBridge,
+ }
+ impl ModifierKind {
+-    pub const ALL: [Self; 13] = [
++    pub const ALL: [Self; 15] = [
+         Self::Mirror,
+         Self::Array,
+         Self::Subdivision,
+@@ -46,9 +48,12 @@ impl ModifierKind {
+         Self::Web,
+         Self::Bend,
+         Self::Wave,
++        Self::ShapeBlend,
++        Self::MeshBridge,
+     ];
+     pub fn label(self) -> &'static str {
+         match self {
++            Self::ShapeBlend => "Переход формы", Self::MeshBridge => "Соединение мешей",
+             Self::Bend => "Изгиб", Self::Wave => "Волна", Self::Web => "Паутина",
+             Self::Mirror => "Зеркало",
+             Self::Array => "Массив",
+@@ -64,6 +69,8 @@ impl ModifierKind {
+     }
+     pub fn settings(self) -> ModifierSettings {
+         match self {
++            Self::ShapeBlend => ModifierSettings::ShapeBlend { target:None, factor:0.5 },
++            Self::MeshBridge => ModifierSettings::MeshBridge { target:None, radius:0.12, sides:16 },
+             Self::Bend => ModifierSettings::Bend {axis:1, offset:0.6},
+             Self::Wave => ModifierSettings::Wave {axis:0, amplitude:0.25, cycles:1.5, phase_deg:0.},
+             Self::Web => ModifierSettings::Surface(crate::SpecialEffect::new(1,crate::SpecialKind::Web)),
+@@ -97,6 +104,8 @@ impl ModifierKind {
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+ pub enum ModifierSettings {
++    ShapeBlend { target:Option<NodeId>, factor:f32 },
++    MeshBridge { target:Option<NodeId>, radius:f32, sides:u16 },
+     Surface(crate::SpecialEffect),
+     Bend { axis:u8, offset:f32 },
+     Wave { axis:u8, amplitude:f32, cycles:f32, #[serde(default)] phase_deg:f32 },
+@@ -141,8 +150,15 @@ pub enum ModifierSettings {
+     },
+ }
+ impl ModifierSettings {
++    pub fn mesh_target_mut(&mut self) -> Option<&mut Option<NodeId>> {
++        match self { Self::ShapeBlend{target,..} | Self::MeshBridge{target,..} => Some(target), _ => None }
++    }
++    pub fn mesh_target(self) -> Option<NodeId> {
++        match self { Self::ShapeBlend{target,..} | Self::MeshBridge{target,..} => target, _ => None }
++    }
+     pub fn kind(self) -> ModifierKind {
+         match self {
++            Self::ShapeBlend{..} => ModifierKind::ShapeBlend, Self::MeshBridge{..} => ModifierKind::MeshBridge,
+             Self::Bend{..} => ModifierKind::Bend, Self::Wave{..} => ModifierKind::Wave,
+             Self::Surface(e) if e.kind==crate::SpecialKind::Web => ModifierKind::Web,
+             Self::Twist { .. } => ModifierKind::Twist,
+@@ -162,6 +178,8 @@ impl ModifierSettings {
+     pub fn validate(self) -> Result<(), CoreError> {
+         let finite = |v: f32| v.is_finite() && v.abs() <= 10_000.;
+         let valid = match self {
++            Self::ShapeBlend{target,factor} => target!=Some(0) && (0.0..=1.0).contains(&factor),
++            Self::MeshBridge{target,radius,sides} => target!=Some(0) && (0.001..=1000.).contains(&radius) && (3..=64).contains(&sides),
+             Self::Surface(effect) => effect.validate().is_ok(),
+             Self::Bend{axis,offset} => axis<3 && finite(offset),
+             Self::Wave{axis,amplitude,cycles,phase_deg} => axis<3 && finite(amplitude)
+@@ -281,6 +299,8 @@ impl MeshModifier {
+             ModifierSettings::RadialArray{..}=>ModifierSettings::RadialArray{
+                 count:2,axis:1,radius:2.,angle:std::f32::consts::TAU,rotate:true
+             },
++            ModifierSettings::ShapeBlend{target,..}=>ModifierSettings::ShapeBlend{target,factor:0.5},
++            ModifierSettings::MeshBridge{target,..}=>ModifierSettings::MeshBridge{target,radius:0.12,sides:16},
+             ModifierSettings::CurveArray{curve,..}=>ModifierSettings::CurveArray{
+                 count:2,curve,spacing:2.,start:0.,roll:0.,follow:true
+             },
+@@ -331,6 +351,7 @@ fn output_budget(mesh: &Mesh, stack: &[MeshModifier]) -> Result<(usize, usize),
+     for m in stack.iter().filter(|m| m.enabled) {
+         m.validate_settings()?;
+         match m.settings {
++            ModifierSettings::MeshBridge{target:Some(_),sides,..} => {let n=sides as usize; v+=2*n+2; t+=4*n; f+=n+2;}
+             ModifierSettings::Mirror { .. }
+             | ModifierSettings::Array { .. }
+             | ModifierSettings::RadialArray { .. }
+@@ -395,18 +416,19 @@ pub struct ModifierKey {
+     smooth: bool,
+     settings: Vec<(ModifierSettings,Option<std::sync::Arc<crate::ArraySelection>>)>,
+     frames: Vec<(u64, Vec<[f32; 16]>)>,
++    targets: Vec<(u64, u64, u64, [f32;16])>,
+ }
+ impl ModifierKey {
+     /// A finished mesh can bridge a source edit while its replacement is built.
+     /// Baking always compares the complete key, including buffer revisions.
+     pub fn same_stack_on_mesh(&self, other: &Self) -> bool {
+         self.source[0] == other.source[0] && self.settings == other.settings
+-            && self.material == other.material && self.frames == other.frames
++            && self.material == other.material && self.frames == other.frames && self.targets == other.targets
+     }
+ }
+ pub fn modifier_key(mesh: &Mesh, stack: &[MeshModifier]) -> ModifierKey {
+     ModifierKey {
+-        frames: vec![],
++        frames: vec![], targets:vec![],
+         source: [
+             mesh.id,
+             mesh.vertices.revision(),
+@@ -439,6 +461,7 @@ pub struct PreparedModifiers {
+     mesh: Mesh,
+     stack: Vec<MeshModifier>,
+     frames: BTreeMap<u64, Vec<crate::Mat4>>,
++    targets: BTreeMap<u64, (Mesh, crate::Mat4)>,
+ }
+ impl PreparedModifiers {
+     pub fn cheap_edit_preview(&self) -> bool {
+@@ -457,6 +480,7 @@ impl PreparedModifiers {
+             &self.stack,
+             self.key.clone(),
+             &self.frames,
++            &self.targets,
+             cancel,
+         )
+     }
+@@ -495,6 +519,7 @@ pub fn evaluate_modifier_mesh(
+         stack,
+         modifier_key(mesh, stack),
+         &BTreeMap::new(),
++        &BTreeMap::new(),
+         cancel,
+     )
+ }
+@@ -503,6 +528,7 @@ fn evaluate_prepared(
+     stack: &[MeshModifier],
+     key: ModifierKey,
+     frames: &BTreeMap<u64, Vec<crate::Mat4>>,
++    targets: &BTreeMap<u64,(Mesh,crate::Mat4)>,
+     cancel: &AtomicBool,
+ ) -> Result<Mesh, CoreError> {
+     cancelled(cancel)?;
+@@ -531,6 +557,7 @@ fn evaluate_prepared(
+                         let mut part_groups=vec![0;part.vertices.len()];
+                         for previous in stack[..index].iter().filter(|r|r.changes_base() && r.selection.is_none()) {
+                             part=match previous.settings {
++                                s @ (ModifierSettings::ShapeBlend{..}|ModifierSettings::MeshBridge{..})=>crate::paired_modifiers::apply(&part,s,targets.get(&previous.id),&mut part_groups,cancel)?,
+                                 ModifierSettings::CurveArray{..}=>crate::advanced_modifiers::copies(&part,
+                                     frames.get(&previous.id).ok_or_else(||error("Выберите кривую для массива"))?,&mut part_groups,cancel)?,
+                                 s=>crate::modifier_geometry::apply(&part,s,&mut part_groups,cancel)?,
+@@ -545,6 +572,7 @@ fn evaluate_prepared(
+                 continue;
+             }
+             result = match m.settings {
++                s @ (ModifierSettings::ShapeBlend{..}|ModifierSettings::MeshBridge{..})=>crate::paired_modifiers::apply(&result,s,targets.get(&m.id),&mut groups,cancel),
+                 ModifierSettings::CurveArray { .. } => crate::advanced_modifiers::copies(
+                     &result,
+                     frames
+@@ -602,7 +630,7 @@ impl Project {
+         globals: &BTreeMap<NodeId, crate::Mat4>,
+     ) -> Result<PreparedModifiers, CoreError> {
+         let node = self.node(id).ok_or(CoreError::MissingNode(id))?;
+-        Self::prepare_stack(
++        self.prepare_stack(
+             node,
+             &node.modifiers,
+             node.mesh.and_then(|m| self.mesh(m)),
+@@ -615,7 +643,7 @@ impl Project {
+     pub fn prepare_sampled_modifiers(&self,id:NodeId,scene:&crate::EvaluatedScene)->Result<PreparedModifiers,CoreError> {
+         let node=self.node(id).ok_or(CoreError::MissingNode(id))?;
+         let source=scene.text_meshes.get(&id).or_else(||node.mesh.and_then(|m|self.mesh(m)));
+-        Self::prepare_stack(node,&node.modifiers,source,&scene.global,|id|self.node(id).and_then(|n|n.curve.as_ref()))
++        self.prepare_stack(node,&node.modifiers,source,&scene.global,|id|self.node(id).and_then(|n|n.curve.as_ref()))
+     }
+ 
+     /// Input of a selected row, including preceding geometry and animated curve arrays.
+@@ -623,12 +651,12 @@ impl Project {
+         let node=self.node(owner).ok_or(CoreError::MissingNode(owner))?;
+         let index=node.modifiers.iter().position(|m|m.id==id).ok_or_else(||error("Модификатор удалён"))?;
+         let mesh=node.modifier_input.as_deref().or_else(||node.mesh.and_then(|id|self.mesh(id)));
+-        Self::prepare_stack(node,&node.modifiers[..index],mesh,globals,|id| self.node(id).and_then(|n|n.curve.as_ref()))
++        self.prepare_stack(node,&node.modifiers[..index],mesh,globals,|id| self.node(id).and_then(|n|n.curve.as_ref()))
+     }
+     pub fn prepare_folder_modifier_prefix(&self, owner:NodeId, id:u64, mesh:&Mesh, globals:&BTreeMap<NodeId,crate::Mat4>) -> Result<PreparedModifiers,CoreError> {
+         let node=self.node(owner).ok_or(CoreError::MissingNode(owner))?;
+         let index=node.modifiers.iter().position(|m|m.id==id).ok_or_else(||error("Модификатор удалён"))?;
+-        Self::prepare_stack(node,&node.modifiers[..index],Some(mesh),globals,|id|self.node(id).and_then(|n|n.curve.as_ref()))
++        self.prepare_stack(node,&node.modifiers[..index],Some(mesh),globals,|id|self.node(id).and_then(|n|n.curve.as_ref()))
+     }
+ 
+     /// Prepare matching stacks with one scene index, preserving document order.
+@@ -664,7 +692,7 @@ impl Project {
+             let mesh = sources.and_then(|s|s.get(&node.id)).or_else(||node.mesh.and_then(|id| meshes.get(&id).copied()));
+             (
+                 node.id,
+-                Self::prepare_stack(node, &node.modifiers, mesh, globals, |id| curves.get(&id).copied()),
++                self.prepare_stack(node, &node.modifiers, mesh, globals, |id| curves.get(&id).copied()),
+             )
+         })
+     }
+@@ -674,18 +702,29 @@ impl Project {
+         globals: &BTreeMap<NodeId, crate::Mat4>, cancel: &AtomicBool,
+     ) -> Result<Mesh, CoreError> {
+         if !stack.iter().any(MeshModifier::changes_base) { return Ok(mesh.clone()); }
+-        Self::prepare_stack(node, stack, Some(mesh), globals,
++        self.prepare_stack(node, stack, Some(mesh), globals,
+             |id| self.node(id).and_then(|n| n.curve.as_ref()))?.evaluate(cancel)
+     }
+ 
+     fn prepare_stack<'a>(
+-        node: &crate::Node,
++        &self, node: &crate::Node,
+         stack: &[MeshModifier],
+         mesh: Option<&Mesh>,
+         globals: &BTreeMap<NodeId, crate::Mat4>,
+         curve_for: impl Fn(NodeId) -> Option<&'a crate::CurveData>,
+     ) -> Result<PreparedModifiers, CoreError> {
+         let id = node.id;
++        let active:Vec<_>=stack.iter().filter(|m| m.changes_base() && node.folder_appearance.shows(m.folder)).cloned().collect();
++        let stack=&active[..];
++        let mut targets=BTreeMap::new();
++        for row in stack {
++            if let Some(target)=row.settings.mesh_target() {
++                let mesh=self.node(target).and_then(|n|n.mesh).and_then(|m|self.mesh(m)).ok_or_else(||error("Целевой меш отсутствует"))?;
++                let local=globals.get(&id).ok_or(CoreError::MissingNode(id))?.inverse() * *globals.get(&target).ok_or(CoreError::MissingNode(target))?;
++                if !local.is_finite() {return Err(error("Проверьте масштаб объекта и цели"));}
++                targets.insert(row.id,(mesh.clone(),local));
++            }
++        }
+         let mesh = mesh.ok_or_else(|| error("Модификатору нужен меш"))?;
+         let mut frames = BTreeMap::new();
+         for m in stack.iter().filter(|m| m.changes_base()) {
+@@ -716,6 +755,7 @@ impl Project {
+             }
+         }
+         let mut key = modifier_key(mesh, stack);
++        key.targets=targets.iter().map(|(row,(mesh,matrix))|(*row,mesh.vertices.revision(),mesh.indices.revision(),matrix.to_cols_array())).collect();
+         key.frames = frames
+             .iter()
+             .map(|(id, v)| (*id, v.iter().map(|m| m.to_cols_array()).collect()))
+@@ -723,8 +763,8 @@ impl Project {
+         Ok(PreparedModifiers {
+             key,
+             mesh: mesh.clone(),
+-            stack: stack.iter().filter(|m| m.changes_base()).cloned().collect(),
+-            frames,
++            stack: active,
++            frames, targets,
+         })
+     }
+     pub fn supports_modifier_kind(&self, id:NodeId, kind:ModifierKind) -> bool {
+@@ -779,6 +819,9 @@ impl Project {
+                     return Err(error("Недопустимое имя или повторный ID модификатора"));
+                 }
+                 m.validate_settings()?;
++                if let Some(target)=m.settings.mesh_target() {
++                    if target==node.id || self.node(target).is_none_or(|n| n.mesh.is_none()) {return Err(error("Выберите другой меш как цель"));}
++                }
+                 if let Some(region)=&m.selection {region.validate(m.settings)?;}
+                 if let Some(e)=m.surface_effect() {
+                     if let crate::ScatterSource::Object(Some(source))=e.scatter {
+@@ -882,7 +925,7 @@ impl Editor {
+         let node=self.modifier_owner(id)?;
+         let original=node.mesh.ok_or_else(||error("Добавьте профиль к кривой перед применением"))?;
+         let mut candidate=self.project.clone();
+-        if node.modifiers.iter().any(|m|ids.contains(&m.id) && m.enabled && m.surface_effect().is_some()) {
++        if node.modifiers.iter().any(|m|ids.contains(&m.id) && node.folder_appearance.shows(m.folder) && m.enabled && m.surface_effect().is_some()) {
+             let mut posed = self.project.clone();
+             posed.apply_text_meshes(&scene.text_meshes);
+             for row in &mut posed.node_mut(id).unwrap().modifiers {
+@@ -895,7 +938,7 @@ impl Editor {
+                 &posed, &scene.global, self.time, id, cancel)?;
+             parts.apply(&mut candidate, &mut scene.global.clone())?;
+         }
+-        if node.modifiers.iter().any(|m|ids.contains(&m.id) && m.changes_base()) {
++        if node.modifiers.iter().any(|m|ids.contains(&m.id) && node.folder_appearance.shows(m.folder) && m.changes_base()) {
+             mesh.id = if candidate.nodes.iter().any(|n| n.id != id && n.mesh == Some(original)) {
+                 candidate.next_id()
+             } else { original };
+@@ -970,6 +1013,7 @@ impl Editor {
+         let mut stack = owner.modifiers.clone();
+         let id = next_id(&stack)?;
+         let mut modifier = MeshModifier::new(id, kind);
++        modifier.name=crate::modifier_tree::numbered_name(kind.label(),stack.iter().map(|m|m.name.as_str()));
+         if let ModifierSettings::Bend { ref mut axis, .. } | ModifierSettings::Wave { ref mut axis, .. } = modifier.settings {
+             let input = self.project.node(node).and_then(|n|n.mesh).and_then(|id|self.project.mesh(id));
+             if let Some(mesh) = input { *axis = crate::modifier_handles::initial_axis(mesh,*axis); }
+@@ -1072,7 +1116,10 @@ impl Editor {
+         let mut materials=Vec::new();
+         if !same_move {
+             let first=next_id(original)?;
++            let mut used:Vec<String>=into.iter().map(|m| m.name.clone()).collect();
+             for (i,m) in picked.iter_mut().enumerate() {
++                m.name=crate::modifier_tree::numbered_name(&m.name,used.iter().map(String::as_str));
++                used.push(m.name.clone());
+                 if source != target { m.folder = None; }
+                 m.id=first.checked_add(i as u64).ok_or_else(||error("Исчерпаны ID модификаторов"))?;
+                 if let ModifierSettings::Surface(ref mut e)=m.settings {
+@@ -1105,7 +1152,7 @@ impl Editor {
+     pub fn apply_modifier_rows_cancellable(&mut self,owner:NodeId,ids:&BTreeSet<u64>,cancel:&AtomicBool)->Result<(),CoreError> {
+         cancelled(cancel)?;
+         let node=self.modifier_owner(owner)?;
+-        let selected:Vec<_>=node.modifiers.iter().filter(|m|ids.contains(&m.id)).cloned().collect();
++        let selected:Vec<_>=node.modifiers.iter().filter(|m|ids.contains(&m.id)).cloned().map(|mut m|{m.enabled &=node.folder_appearance.shows(m.folder); m}).collect();
+         if selected.is_empty() || selected.len()!=ids.len() {return Err(error("Выбор модификаторов изменился"));}
+         if let Some(folder)=node.modifier_folder {return self.bake_folder_modifiers(folder,owner,&selected,cancel);}
+         let scene=self.evaluated_base()?;
+@@ -1154,7 +1201,7 @@ impl crate::Node {
+         self.modifiers.retain(|m|!ids.contains(&m.id));
+         if self.modifiers.is_empty() {
+             self.modifier_folders.clear();
+-            self.modifier_folder_positions.clear();
++            self.modifier_folder_positions.clear(); self.folder_appearance=Default::default();
+         }
+     }
+ }
+diff --git a/crates/core/src/paired_modifiers.rs b/crates/core/src/paired_modifiers.rs
+new file mode 100644
+index 0000000..8f5dba0
+--- /dev/null
++++ b/crates/core/src/paired_modifiers.rs
+@@ -0,0 +1,134 @@
++//! Two-object geometry is evaluated on the worker in the owner's coordinate system.
++use crate::{CoreError, Mat4, Mesh, ModifierSettings, Vec3, Vertex};
++use crate::modifiers::{cancelled, geometry_budget};
++use std::sync::atomic::AtomicBool;
++
++#[derive(Clone,Copy)]
++struct Bounds { lo:Vec3, hi:Vec3 }
++impl Bounds {
++    fn empty()->Self {Self{lo:Vec3::splat(f32::INFINITY),hi:Vec3::splat(f32::NEG_INFINITY)}}
++    fn add(&mut self, p:Vec3) {self.lo=self.lo.min(p);self.hi=self.hi.max(p);}
++    fn center(self)->Vec3 {(self.lo+self.hi)*0.5}
++    fn distance_squared(self,p:Vec3)->f32 {p.distance_squared(p.clamp(self.lo,self.hi))}
++}
++struct Branch { bounds:Bounds, start:usize, end:usize, children:Option<(usize,usize)> }
++struct Surface { triangles:Vec<[Vec3;3]>, branches:Vec<Branch> }
++impl Surface {
++    fn new(mesh:&Mesh, frame:Mat4, cancel:&AtomicBool)->Result<Self,CoreError>{
++        let mut triangles=Vec::with_capacity(mesh.indices.len()/3);
++        for (i,t) in mesh.indices.chunks_exact(3).enumerate() {
++            if i%1024==0 {cancelled(cancel)?;}
++            let [a,b,c]=[t[0],t[1],t[2]].map(|i|frame.transform_point3(Vec3::from(mesh.vertices[i as usize].position)));
++            if (b-a).cross(c-a).length_squared()>1e-20 {triangles.push([a,b,c]);}
++        }
++        if triangles.is_empty(){return Err(CoreError::Invalid("Для этой операции нужны грани целевого меша".into()));}
++        let mut s=Self{triangles,branches:Vec::new()};
++        s.split(0,s.triangles.len(),cancel)?;
++        Ok(s)
++    }
++    fn split(&mut self,start:usize,end:usize,cancel:&AtomicBool)->Result<usize,CoreError>{
++        cancelled(cancel)?;
++        let mut bounds=Bounds::empty();
++        for tri in &self.triangles[start..end]{for &p in tri{bounds.add(p);}}
++        let id=self.branches.len();
++        self.branches.push(Branch{bounds,start,end,children:None});
++        if end-start>12 {
++            let span=bounds.hi-bounds.lo;
++            let axis=if span.x>=span.y && span.x>=span.z {0}else if span.y>=span.z{1}else{2};
++            let mid=(end-start)/2;
++            self.triangles[start..end].select_nth_unstable_by(mid,|a,b|{
++                let center=|t:&[Vec3;3]|t[0][axis]+t[1][axis]+t[2][axis];
++                center(a).total_cmp(&center(b))
++            });
++            let left=self.split(start,start+mid,cancel)?;
++            let right=self.split(start+mid,end,cancel)?;
++            self.branches[id].children=Some((left,right));
++        }
++        Ok(id)
++    }
++    fn closest(&self,p:Vec3)->Vec3{
++        let mut best=(f32::INFINITY,p);
++        self.visit(0,p,&mut best);
++        best.1
++    }
++    fn visit(&self,id:usize,p:Vec3,best:&mut (f32,Vec3)){
++        let b=&self.branches[id];
++        if b.bounds.distance_squared(p)>=best.0{return;}
++        if let Some((l,r))=b.children {
++            let near_left=self.branches[l].bounds.distance_squared(p)<=self.branches[r].bounds.distance_squared(p);
++            for child in if near_left {[l,r]}else{[r,l]} {self.visit(child,p,best);}
++        }else{
++            for &[a,b,c] in &self.triangles[b.start..b.end] {
++                let w=crate::specials::closest_bary(p,a,b,c);
++                let at=a*w.x+b*w.y+c*w.z;
++                let distance=p.distance_squared(at);
++                if distance<best.0 {*best=(distance,at);}
++            }
++        }
++    }
++}
++
++pub(super) fn apply(source:&Mesh,settings:ModifierSettings,target:Option<&(Mesh,Mat4)>,groups:&mut Vec<u64>,cancel:&AtomicBool)->Result<Mesh,CoreError>{
++    let Some((target,frame))=target else {return Ok(source.clone());};
++    if source.vertices.is_empty() || target.vertices.is_empty(){return Ok(source.clone());}
++    match settings {
++        ModifierSettings::ShapeBlend{factor,..}=>{
++            if factor==0. {return Ok(source.clone());}
++            let mut mesh=source.clone();
++            let weight=factor*factor*(3.-2.*factor);
++            let same=source.vertices.len()==target.vertices.len() && source.indices==target.indices;
++            let mut bounds=Bounds::empty();
++            for v in &source.vertices {bounds.add(Vec3::from(v.position));}
++            let surface=if same {None}else{Some(Surface::new(target,*frame,cancel)?)};
++            for (i,v) in mesh.vertices.iter_mut().enumerate(){
++                if i%128==0 {cancelled(cancel)?;}
++                let p=Vec3::from(v.position);
++                let dest=if let Some(s)=&surface {
++                    let b=s.branches[0].bounds;
++                    let fraction=(p-bounds.center())/(bounds.hi-bounds.lo).max(Vec3::splat(1e-9));
++                    s.closest(b.center()+fraction*(b.hi-b.lo))
++                }else{frame.transform_point3(target.vertices[i].position.into())};
++                v.position=p.lerp(dest,weight).to_array();
++            }
++            if let Some(t)=&mut mesh.topology{t.primitive=None;}
++            crate::modifier_geometry::finish(mesh,groups,cancel,true)
++        }
++        ModifierSettings::MeshBridge{radius,sides,..}=>{
++            let a=Surface::new(source,Mat4::IDENTITY,cancel)?;
++            let b=Surface::new(target,*frame,cancel)?;
++            let start=a.closest(b.branches[0].bounds.center());
++            let end=b.closest(start);
++            let length=start.distance(end);
++            if length<1e-6{return Ok(source.clone());}
++            let axis=(end-start)/length;
++            let u=axis.any_orthonormal_vector();
++            let v=axis.cross(u);
++            let n=sides as usize;
++            geometry_budget(source.vertices.len()+2*(n+1),source.indices.len()/3+4*n)?;
++            let inset=(radius*0.25).min(length*0.1);
++            let mut mesh=source.clone();
++            let mut topo=crate::modifier_geometry::topology(source);
++            topo.uv_seams=source.topology.as_ref().map_or_else(Vec::new,|t|t.uv_seams.clone());
++            let first=mesh.vertices.len() as u32;
++            let group=groups.iter().copied().max().unwrap_or(0)+1;
++            for (ring,center) in [start-axis*inset,end+axis*inset].into_iter().enumerate(){
++                for i in 0..=n{
++                    let t=i as f32/n as f32;
++                    let (sin,cos)=(if i==n {0.}else{t*std::f32::consts::TAU}).sin_cos();
++                    let d=u*cos+v*sin;
++                    mesh.vertices.push(Vertex{position:(center+d*radius).to_array(),normal:d.to_array(),uv:[t,ring as f32],..Default::default()});
++                    groups.push(group);
++                }
++            }
++            let second=first+n as u32+1;
++            for i in 0..n as u32 {
++                topo.faces.push(vec![first+i,first+i+1,second+i+1,second+i]);topo.face_materials.push(source.material);
++            }
++            topo.faces.push((0..n as u32).rev().map(|i|first+i).collect());topo.face_materials.push(source.material);
++            topo.faces.push((0..n as u32).map(|i|second+i).collect());topo.face_materials.push(source.material);
++            mesh.topology=Some(topo);
++            crate::modifier_geometry::finish(mesh,groups,cancel,true)
++        }
++        _=>Ok(source.clone())
++    }
++}
+diff --git a/crates/core/src/specials.rs b/crates/core/src/specials.rs
+index 50ff66c..c2396cd 100644
+--- a/crates/core/src/specials.rs
++++ b/crates/core/src/specials.rs
+@@ -4,6 +4,7 @@ use crate::{CoreError, Material, Node};
+ use serde::{Deserialize, Serialize};
+ 
+ mod surface;
++pub(crate) use surface::closest_bary;
+ pub(crate) use surface::{Pose, PoseStamp};
+ pub use surface::posed_world_bounds;
+ mod geometry;
+@@ -407,7 +408,7 @@ impl crate::Project {
+ }
+ impl Node {
+     pub fn has_surface_effects(&self) -> bool {
+-        self.specials.iter().any(|e| e.enabled) || self.modifiers.iter().any(|m| m.enabled && m.surface_effect().is_some())
++        self.specials.iter().any(|e| e.enabled) || self.modifiers.iter().any(|m| m.enabled && self.folder_appearance.shows(m.folder) && m.surface_effect().is_some())
+     }
+     pub fn accepts_specials(&self) -> bool { (self.mesh.is_some() || self.curve.is_some() || self.modifier_folder.is_some()) && self.camera.is_none() && !self.is_joint }
+     pub fn add_special(&mut self, kind: SpecialKind) -> Result<u64, CoreError> {
+diff --git a/crates/core/src/specials/frame.rs b/crates/core/src/specials/frame.rs
+index 6981e18..e1f2bae 100644
+--- a/crates/core/src/specials/frame.rs
++++ b/crates/core/src/specials/frame.rs
+@@ -90,6 +90,7 @@ impl SpecialRuntime {
+                 if only_owner.map_or_else(|| !visible.contains(&node.id), |id| id != node.id || index.is_none()) {continue;}
+                 if cancel.load(Ordering::Relaxed) {return Err(CoreError::Invalid("Построение эффекта отменено".into()));}
+                 let Some((phase,t))=effect.clock(time) else {continue;};
++                if index.is_some_and(|i| !node.folder_appearance.shows(node.modifiers[i].folder)) {continue;}
+                 let key=(node.id,index.is_some(),effect.id);
+                 live_rows.insert(key);
+                 if phase<=0. && effect.kind!=SpecialKind::Flowers {continue;}
+diff --git a/crates/core/src/specials/surface.rs b/crates/core/src/specials/surface.rs
+index 8b4d595..7bfa35d 100644
+--- a/crates/core/src/specials/surface.rs
++++ b/crates/core/src/specials/surface.rs
+@@ -226,7 +226,7 @@ impl Surface {
+     }
+ }
+ 
+-fn closest_bary(p:Vec3,a:Vec3,b:Vec3,c:Vec3)->Vec3 {
++pub(crate) fn closest_bary(p:Vec3,a:Vec3,b:Vec3,c:Vec3)->Vec3 {
+     let ab=b-a;let ac=c-a;let ap=p-a;
+     let (d1,d2)=(ab.dot(ap),ac.dot(ap));
+     if d1<=0.&&d2<=0. {return Vec3::X;}
+diff --git a/crates/io/src/project.rs b/crates/io/src/project.rs
+index 12f9ff9..93d0220 100644
+--- a/crates/io/src/project.rs
++++ b/crates/io/src/project.rs
+@@ -197,6 +197,7 @@ pub fn merge_project(destination: &mut Project, incoming: Project) -> Result<Vec
+         node.parent = node.parent.map(|id| nodes[&id]);
+         node.collision_targets.remap(&nodes);
+         if let Some(fx)=&mut node.fx {fx.source=fx.source.map(|id|nodes[&id]);}
++        for m in &mut node.modifiers {if let Some(t)=m.settings.mesh_target_mut(){*t=t.and_then(|id|nodes.get(&id).copied());}}
+         for modifier in &mut node.modifiers {if let poseforge_core::ModifierSettings::CurveArray {curve,..}=&mut modifier.settings {*curve=curve.map(|id|nodes[&id]);}}
+         for modifier in &mut node.modifiers {
+             if let poseforge_core::ModifierSettings::Surface(ref mut effect)=modifier.settings {
+diff --git a/crates/render/src/fx_interactions.rs b/crates/render/src/fx_interactions.rs
+index 6a68d58..d04d602 100644
+--- a/crates/render/src/fx_interactions.rs
++++ b/crates/render/src/fx_interactions.rs
+@@ -178,7 +178,7 @@ fn collect(project:&Project,globals:&BTreeMap<u64,Mat4>,export:bool)->Result<Inp
+         match &source {
+             Some(Source::Mesh(key))=>key.hash(&mut hasher),Some(Source::Curve(curve,matrix))=>{
+                 matrix_hash(*matrix,&mut hasher);curve.closed.hash(&mut hasher);(curve.shape_interpolation() as u8).hash(&mut hasher);curve.resolution.hash(&mut hasher);
+-                for modifier in curve.modifiers.iter().filter(|m| m.enabled) {
++                for modifier in curve.modifiers.iter().filter(|m| m.enabled && curve.folder_appearance.shows(m.folder)) {
+                     (modifier.kind as u8).hash(&mut hasher);
+                     modifier.amount.to_bits().hash(&mut hasher);
+                     modifier.count.hash(&mut hasher);

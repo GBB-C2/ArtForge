@@ -117,8 +117,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ${{ runner.temp }}/artwork-target
-          key: artwork-18-ui-geometry-v3
+          key: artwork-18-ui-geometry-v4
           restore-keys: |
+            artwork-18-ui-geometry-v3
             artwork-18-ui-geometry-v2
             artwork-18-ui-geometry-v1
             artwork-17-native-controls-v4
@@ -196,10 +197,10 @@ jobs:
           path: |
             ~/.cargo/registry
             ${{ runner.temp }}/artwork-target
-          key: artwork-18-ui-geometry-v3
+          key: artwork-18-ui-geometry-v4
 
 
-  tests:
+  geometry-tests:
     needs: source
     runs-on: windows-2022
     timeout-minutes: 100
@@ -222,8 +223,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ${{ runner.temp }}/artwork-target
-          key: artwork-18-ui-geometry-v3
+          key: artwork-18-ui-geometry-v4
           restore-keys: |
+            artwork-18-ui-geometry-v3
             artwork-18-ui-geometry-v2
             artwork-18-ui-geometry-v1
             artwork-17-native-controls-v4
@@ -240,6 +242,43 @@ jobs:
           Set-Location $env:ARTWORK_ROOT
           cargo test --release --locked --target x86_64-pc-windows-msvc -p poseforge-core --test modifiers --test modifier_extensions --test modifier_masks --test folder_modifiers --test curves --test workspace17
           exit $LASTEXITCODE
+
+  editor-tests:
+    needs: source
+    runs-on: windows-2022
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Stability-18-build-source
+          path: ${{ runner.temp }}/artwork-package
+      - name: Set Windows build directories
+        shell: pwsh
+        run: |
+          "ARTWORK_ROOT=$env:RUNNER_TEMP/artwork-package/3D-Artwork" >> $env:GITHUB_ENV
+          "CARGO_TARGET_DIR=$env:RUNNER_TEMP/artwork-target" >> $env:GITHUB_ENV
+      - name: Restore Windows dependencies
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ${{ runner.temp }}/artwork-target
+          key: artwork-18-ui-geometry-v4
+          restore-keys: |
+            artwork-18-ui-geometry-v3
+            artwork-18-ui-geometry-v2
+            artwork-18-ui-geometry-v1
+            artwork-17-native-controls-v4
+            artwork-17-blender-launch-v3
+            artwork-17-blender-controls-v2
+            artwork-17-blender-controls-v1
+            artwork-16-rig-import-v1
+            artwork-15-test-binaries-v4
+            artwork-15-test-binaries-
+
       - name: Check the native controls and all language catalogs
         shell: pwsh
         run: |

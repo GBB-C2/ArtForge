@@ -32,7 +32,7 @@ index 3b05bde..1ed369e 100644
  
  В открывшемся 3D Artwork выберите цветной контур, потяните стрелку перемещения или кольцо вращения и отпустите кнопку мыши. Blender вычисляет позу в исходном кадре. Оставьте исходный файл открытым на этом кадре. Ctrl+Z отменяет весь жест. Сохраните результат как `.3dart` или экспортируйте GLB. После закрытия Blender сохранённая поза и контуры доступны для просмотра. Для запечённой анимации используйте обычный экспорт с параметром «Анимация».
 diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
-index 57e8f59..890c1bf 100644
+index 57e8f59..3a15708 100644
 --- a/crates/app/src/app.rs
 +++ b/crates/app/src/app.rs
 @@ -92,6 +92,8 @@ mod number_defaults;
@@ -89,7 +89,15 @@ index 57e8f59..890c1bf 100644
              || self.nodes_open()
              || self.dialog.is_some()
              || self.overwrite.is_some()
-@@ -1577,7 +1587,7 @@ impl App {
+@@ -1527,6 +1537,7 @@ impl App {
+         self.drag_button = Some(MouseButton::Left);
+     }
+     fn cancel_drag(&mut self) {
++        self.procedural.name_click=None;
+         self.authoring.snapping.clear();
+         if let Some(k)=&mut self.authoring.knife {k.press=None;}
+         self.curves.drawing = false;
+@@ -1577,7 +1588,7 @@ impl App {
                  if !Self::workflow_preference_field(&slider.action) {self.editor.cancel_edit();}
                  self.restore_slider_preferences(slider);
              } else if !matches!(drag, Drag::StackFolder{..} | Drag::ModifierMask | Drag::ClothPins | Drag::Construction(_) | Drag::ToolPanel {..} | Drag::ToolPanelScroll {..} | Drag::ComponentSelection(_) | Drag::LiveParameter(_) | Drag::ModelingGrip(_) | Drag::KnifePoint(_) | Drag::LoopBatch(_) | Drag::SectionGrip(_)
@@ -98,7 +106,7 @@ index 57e8f59..890c1bf 100644
                  self.editor.cancel_edit();
                  self.restore_animation_drag(&drag);
                  if matches!(drag, Drag::Uv(_) | Drag::Mesh(_) | Drag::ModifierGrip(_) | Drag::Weights(_) | Drag::Curve(_) | Drag::PrimitiveDraw(_)) {
-@@ -1615,6 +1625,7 @@ impl App {
+@@ -1615,6 +1626,7 @@ impl App {
          self.last_light_target = None;
          self.recalled_view = None;
          self.last_saved_view = None;
@@ -106,7 +114,7 @@ index 57e8f59..890c1bf 100644
          self.camera_effects = Default::default();
          self.focus_pick = None;
          self.path_pick = None;
-@@ -3217,7 +3228,8 @@ impl App {
+@@ -3217,7 +3229,8 @@ impl App {
                  self.persist_preferences();
                  self.redraw();
              }
@@ -116,7 +124,7 @@ index 57e8f59..890c1bf 100644
              Action::ToggleProjectMenu | Action::ToggleViewMenu | Action::ToggleBodyMenu => {
                  let menu = match a {
                      Action::ToggleProjectMenu => crate::chrome::Menu::Project,
-@@ -3397,7 +3409,12 @@ impl App {
+@@ -3397,7 +3410,12 @@ impl App {
              Action::MeshOpacity => self.input(a,ui::number_caption((self.preferences.mesh_opacity*100.) as f64)),
              Action::ToolPanelTransparency => self.input(a, ui::number_caption((self.preferences.tool_panel_transparency * 100.) as f64)),
              Action::CameraEffectSearch => self.input(a,self.camera_effects.query.clone()),
@@ -130,7 +138,7 @@ index 57e8f59..890c1bf 100644
              Action::ApplyModifierStack(owner,curve) => self.apply_modifier_stack(owner,curve),
              Action::StackFolderRow(owner,curve,folder) => self.begin_stack_folder_drag(owner,curve,folder),
              Action::StackFolderExpand(owner,curve,folder) => self.toggle_stack_folder(owner,curve,folder),
-@@ -3480,6 +3497,9 @@ impl App {
+@@ -3480,6 +3498,9 @@ impl App {
                  let v = if a == Action::GridSize { grid.size } else { grid.spacing };
                  self.input(a, ui::number_caption(v as f64));
              }
@@ -140,7 +148,11 @@ index 57e8f59..890c1bf 100644
              Action::ToggleGridSettings => {
                  self.preferences.grid_expanded = !self.preferences.grid_expanded;
                  self.persist_preferences();
-@@ -4117,7 +4137,7 @@ impl App {
+@@ -4114,10 +4135,11 @@ impl App {
+         self.set_time(frame / self.editor.project.fps as f64);
+     }
+     fn mouse_down(&mut self, button: MouseButton) {
++        if button!=MouseButton::Left {self.procedural.name_click=None;}
          if self.details && !ui::contains(self.report_rect(),self.mouse) {
              self.report_focused = false;
          }
@@ -149,7 +161,7 @@ index 57e8f59..890c1bf 100644
          self.camera_effect_pointer_focus();
          // A second mouse button must not replace or finish the active gesture.
          if self.drag.is_some() || self.native_picker.is_some() {
-@@ -4191,7 +4211,7 @@ impl App {
+@@ -4191,7 +4213,7 @@ impl App {
                      }
                      return;
                  }
@@ -158,7 +170,17 @@ index 57e8f59..890c1bf 100644
                  if self.begin_scene_drag(&action) {
                      return;
                  }
-@@ -4415,6 +4435,7 @@ impl App {
+@@ -4348,6 +4370,9 @@ impl App {
+         self.select_blender_control(id);
+     }
+     fn mouse_move(&mut self, p: [f32; 2]) {
++        if self.procedural.name_click.as_ref().is_some_and(|(_,point,_)|(p[0]-point[0]).hypot(p[1]-point[1])>5.) {
++            self.procedural.name_click=None;
++        }
+         let start = Instant::now();
+         let gesture = self.drag.as_ref().map(slow_journal::drag_name);
+         if let Some(label) = gesture { self.performance.last_action = label; }
+@@ -4415,6 +4440,7 @@ impl App {
              Some(Drag::RouteScroll {owner,list,start,value,scale}) => {
                  self.set_route_scroll(owner,list,value+(p[1]-start)*scale);
              }
@@ -166,7 +188,7 @@ index 57e8f59..890c1bf 100644
              Some(Drag::CardListScroll {modifiers,start,value,scale}) => {
                  self.set_card_list_scroll(modifiers,value+(p[1]-start)*scale);
              }
-@@ -4714,7 +4735,7 @@ impl App {
+@@ -4714,7 +4740,7 @@ impl App {
                  u.disabled_icon_button([x, 12., 36., 36.], "", icon);
              }
          }
@@ -175,7 +197,7 @@ index 57e8f59..890c1bf 100644
          u.raw_fitted_label(
              [208., 23., (hx - 224.).max(0.), 18.],
              &format!(
-@@ -4740,11 +4761,11 @@ impl App {
+@@ -4740,11 +4766,11 @@ impl App {
              Icon::Sequence,
          );
          u.quiet_icon_button(
@@ -190,7 +212,7 @@ index 57e8f59..890c1bf 100644
          );
          self.draw_loose_geometry(&mut u);
          self.draw_mesh_overlay(&mut u);
-@@ -5117,10 +5138,10 @@ impl App {
+@@ -5117,10 +5143,10 @@ impl App {
                  &self.editor.project,
                  self.current_profile(),
                  self.editor.selected,
@@ -203,7 +225,7 @@ index 57e8f59..890c1bf 100644
          }
          self.draw_node_editor(&mut u);
          if let Some(dialog) = &self.dialog {
-@@ -5487,11 +5508,13 @@ impl App {
+@@ -5487,11 +5513,13 @@ impl App {
              u.button([x+20.,y+146.,half,36.],"Отмена",Action::Cancel,false);
              u.button([x+32.+half,y+146.,half,36.],"Создать сцену",Action::ConfirmNew,true);
          }
@@ -218,7 +240,7 @@ index 57e8f59..890c1bf 100644
          if self.details && !self.has_modal() && ui::contains(self.report_rect(), self.mouse) {
              self.scroll_report((-delta * 3.).round() as isize); self.redraw(); return;
          }
-@@ -5684,6 +5707,7 @@ impl App {
+@@ -5684,6 +5712,7 @@ impl App {
              return;
          }
          if self.camera_effect_key(&key, ctrl, self.modifiers.alt_key()) { return; }
@@ -945,13 +967,32 @@ index 255defb..ed66060 100644
  }
  
 diff --git a/crates/app/src/locale/translations.rs b/crates/app/src/locale/translations.rs
-index a717a83..b308519 100644
+index a717a83..0763977 100644
 --- a/crates/app/src/locale/translations.rs
 +++ b/crates/app/src/locale/translations.rs
-@@ -1,6 +1,23 @@
+@@ -1,6 +1,42 @@
  //! Offline UI catalog keyed by the shared English message. Columns are de, ko, ja and zh-Hans.
  #[rustfmt::skip]
  pub(super) static TEXT: &[(&str, [&str; 4])] = &[
++    ("To edit this control, open the model from Blender with Pose with Blender Controls enabled.", ["Öffnen Sie das Modell aus Blender mit der Option „Pose mit Blender-Steuerelementen“, um dieses Steuerelement zu bearbeiten.", "이 컨트롤을 편집하려면 Blender에서 ‘Blender 컨트롤이 있는 포즈’ 옵션을 켜고 모델을 여세요.", "このコントローラーを編集するには、Blenderで「Blenderコントローラー付きポーズ」を有効にしてモデルを開いてください。", "要编辑此控制器，请在 Blender 中启用“带 Blender 控制器的姿势”后打开模型。"]),
++    ("Blender is still evaluating the previous pose.", ["Blender berechnet noch die vorherige Pose.", "Blender가 아직 이전 포즈를 계산하고 있습니다.", "Blenderは前のポーズを計算中です。", "Blender 仍在计算上一个姿势。"]),
++    ("Choose Scene or Pose mode to use Blender controls.", ["Wählen Sie den Szenen- oder Posemodus, um Blender-Steuerelemente zu verwenden.", "Blender 컨트롤을 사용하려면 장면 또는 포즈 모드를 선택하세요.", "Blenderのコントローラーを使うには、シーンモードまたはポーズモードを選んでください。", "要使用 Blender 控制器，请选择场景模式或姿势模式。"]),
++    ("Drag the gizmo and release to evaluate the pose in Blender.", ["Ziehen Sie das Gizmo und lassen Sie es los, um die Pose in Blender zu berechnen.", "기즈모를 끌었다 놓으면 Blender에서 포즈를 계산합니다.", "ギズモをドラッグして放すと、Blenderでポーズが計算されます。", "拖动并松开操纵器，Blender 将计算姿势。"]),
++    ("Evaluating the pose in Blender…", ["Pose wird in Blender berechnet…", "Blender에서 포즈 계산 중…", "Blenderでポーズを計算中…", "正在 Blender 中计算姿势…"]),
++    ("Blender pose applied. Ctrl+Z undoes the entire movement.", ["Blender-Pose angewendet. Strg+Z macht die gesamte Bewegung rückgängig.", "Blender 포즈를 적용했습니다. Ctrl+Z로 전체 이동을 취소할 수 있습니다.", "Blenderのポーズを適用しました。Ctrl+Zで動き全体を元に戻せます。", "已应用 Blender 姿势。按 Ctrl+Z 可撤销整个移动。"]),
++    ("Select a control outline in the viewport.", ["Wählen Sie den Umriss eines Steuerelements im Ansichtsfenster.", "뷰포트에서 컨트롤의 윤곽선을 선택하세요.", "ビューポートでコントローラーの輪郭を選んでください。", "请在视口中选择控制器的轮廓。"]),
++    ("This channel is locked in the Blender source rig.", ["Dieser Kanal ist im ursprünglichen Blender-Rig gesperrt.", "원본 Blender 리그에서 이 채널이 잠겨 있습니다.", "元のBlenderリグでこのチャンネルはロックされています。", "此通道已在 Blender 源绑定中锁定。"]),
++    ("Select one Blender control.", ["Wählen Sie ein einzelnes Blender-Steuerelement.", "Blender 컨트롤 하나를 선택하세요.", "Blenderのコントローラーを1つ選んでください。", "请选择一个 Blender 控制器。"]),
++    ("The connection to Blender was interrupted.", ["Die Verbindung zu Blender wurde unterbrochen.", "Blender 연결이 끊겼습니다.", "Blenderとの接続が切断されました。", "与 Blender 的连接已中断。"]),
++    ("The scene changed during evaluation. Repeat the control movement.", ["Die Szene wurde während der Berechnung geändert. Bewegen Sie das Steuerelement erneut.", "계산 도중 장면이 바뀌었습니다. 컨트롤을 다시 움직이세요.", "計算中にシーンが変更されました。もう一度コントローラーを動かしてください。", "计算期间场景已更改。请重新移动控制器。"]),
++    ("Blender controls · {0}", ["Blender-Steuerelemente · {0}", "Blender 컨트롤 · {0}", "Blenderコントローラー · {0}", "Blender 控制器 · {0}"]),
++    ("Pose with Blender Controls", ["Pose mit Blender-Steuerelementen", "Blender 컨트롤이 있는 포즈", "Blenderコントローラー付きポーズ", "带 Blender 控制器的姿势"]),
++    ("The control is locked or its transform is invalid.", ["Das Steuerelement ist gesperrt oder seine Transformation ist ungültig.", "컨트롤이 잠겨 있거나 변환이 올바르지 않습니다.", "コントローラーがロックされているか、変換が無効です。", "控制器已锁定或其变换无效。"]),
++    ("Two copies of the same rig are present. Open the pose in its own window.", ["Dasselbe Rig ist zweimal vorhanden. Öffnen Sie die Pose in einem eigenen Fenster.", "같은 리그가 두 개 있습니다. 포즈를 별도 창에서 여세요.", "同じリグが2つあります。ポーズを別のウィンドウで開いてください。", "存在两个相同绑定的副本。请在独立窗口中打开姿势。"]),
++    ("The source scene, frame or pose changed in Blender. Export the current pose again.", ["Szene, Frame oder Pose wurden in Blender geändert. Exportieren Sie die aktuelle Pose erneut.", "Blender에서 원본 장면, 프레임 또는 포즈가 바뀌었습니다. 현재 포즈를 다시 내보내세요.", "Blenderで元のシーン、フレーム、またはポーズが変更されました。現在のポーズをもう一度エクスポートしてください。", "Blender 中的源场景、帧或姿势已更改。请重新导出当前姿势。"]),
++    ("A driven joint is locked or no longer matches the Blender skeleton.", ["Ein gesteuertes Gelenk ist gesperrt oder passt nicht mehr zum Blender-Skelett.", "제어되는 관절이 잠겼거나 Blender 스켈레톤과 더 이상 일치하지 않습니다.", "駆動先の関節がロックされているか、Blenderのスケルトンと一致しません。", "受驱动的关节已锁定，或与 Blender 骨架不匹配。"]),
++    ("The shape keys changed since the Blender export.", ["Die Formschlüssel wurden seit dem Blender-Export geändert.", "Blender에서 내보낸 후 셰이프 키가 바뀌었습니다.", "Blenderからのエクスポート後にシェイプキーが変更されました。", "自 Blender 导出后，形态键已更改。"]),
++    ("The rig structure changed. Reopen the current pose from Blender.", ["Die Rig-Struktur wurde geändert. Öffnen Sie die aktuelle Pose erneut aus Blender.", "리그 구조가 바뀌었습니다. Blender에서 현재 포즈를 다시 여세요.", "リグの構造が変更されました。Blenderから現在のポーズを開き直してください。", "绑定结构已更改。请从 Blender 重新打开当前姿势。"]),
 +    ("Ungroup folder",["Ordner auflösen","폴더 그룹 해제","フォルダーを解除","解散文件夹"]),
 +    ("Shape Blend", ["Formübergang", "형태 혼합", "形状ブレンド", "形状混合"]),
 +    ("Mesh Bridge", ["Mesh-Brücke", "메시 브리지", "メッシュブリッジ", "网格桥接"]),

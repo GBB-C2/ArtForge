@@ -657,10 +657,10 @@ index a9d3cbc..57e8f59 100644
              || self.video_preview.is_pending()
 diff --git a/crates/app/src/blender_pose.rs b/crates/app/src/blender_pose.rs
 new file mode 100644
-index 0000000..c3362e2
+index 0000000..cd120fc
 --- /dev/null
 +++ b/crates/app/src/blender_pose.rs
-@@ -0,0 +1,254 @@
+@@ -0,0 +1,257 @@
 +use super::*;
 +use crate::rig_link::{self, Answer};
 +
@@ -822,6 +822,7 @@ index 0000000..c3362e2
 +        let directory = tempfile::tempdir().unwrap();
 +        let mut handle = Node::new(1, "Hand IK");
 +        handle.is_joint = true;
++        handle.parent = Some(3);
 +        handle.blender_rig = Some(BlenderRigSource {
 +            group: group.into(),
 +            slot: 0,
@@ -838,6 +839,7 @@ index 0000000..c3362e2
 +        });
 +        let mut driven = Node::new(2, "Wrist");
 +        driven.is_joint = true;
++        driven.parent = Some(3);
 +        driven.blender_rig = Some(BlenderRigSource {
 +            group: group.into(),
 +            slot: 1,
@@ -846,7 +848,7 @@ index 0000000..c3362e2
 +            widget: None,
 +        });
 +        let p = Project {
-+            nodes: vec![handle, driven],
++            nodes: vec![Node::new(3, "Armature"), handle, driven],
 +            ..Default::default()
 +        };
 +        let mut app = App::with_project(None, p);
@@ -858,12 +860,13 @@ index 0000000..c3362e2
 +        app.distance = 6.;
 +        app.orthographic = true;
 +        app.blender_link = Some(Connection::for_test(directory.path().to_owned(), group));
-+        app.select_in_viewport(1);
 +        app.tool = Tool::Move;
-+        let g = app.selected_gizmo().unwrap();
-+        let origin = g.view.project(g.origin).unwrap();
++        app.preferences.skeleton = true;
++        let origin = app.project_point((Vec3::X + Vec3::Y) * 0.5).unwrap();
 +        app.mouse = origin;
-+        app.begin_gizmo_drag(crate::gizmo::Handle::Center);
++        app.mouse_down(MouseButton::Left);
++        assert_eq!(app.editor.selected, Some(1), "{}", app.status);
++        assert_eq!(app.object_selection(), BTreeSet::from([1]));
 +        assert!(matches!(app.drag, Some(Drag::Gizmo { .. })));
 +        app.mouse_move([origin[0] + 32., origin[1] - 24.]);
 +        assert_ne!(
@@ -1486,7 +1489,7 @@ index 0000000..ea78170
 +    assert_eq!(pick(&p, point), None);
 +}
 diff --git a/crates/app/src/scene_tools.rs b/crates/app/src/scene_tools.rs
-index b43e741..1e25bca 100644
+index b43e741..a619782 100644
 --- a/crates/app/src/scene_tools.rs
 +++ b/crates/app/src/scene_tools.rs
 @@ -174,7 +174,7 @@ impl App {
@@ -1498,6 +1501,15 @@ index b43e741..1e25bca 100644
          self.modifiers.shift_key() || self.modifiers.control_key()
      }
      pub(super) fn extend_selection_at_pointer(&mut self) -> bool {
+@@ -217,7 +217,7 @@ impl App {
+         self.scene_tools.folder_selected = false;
+         let extend = self.extending_selection();
+         let clicked_mesh = self.editor.project.node(id).is_some_and(|n| n.mesh.is_some() && n.curve.is_none());
+-        let (id, members) = if self.editor.mode == EditorMode::Scene {
++        let (id, members) = if self.editor.mode == EditorMode::Scene && self.blender_widget(id).is_none() {
+             self.skeleton_object_selection(id)
+         } else {
+             (id, BTreeSet::from([id]))
 diff --git a/crates/core/src/blender_controls.rs b/crates/core/src/blender_controls.rs
 new file mode 100644
 index 0000000..a7cb4d6

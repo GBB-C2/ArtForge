@@ -35,12 +35,19 @@ def drag_control(win, hwnd, output):
         f=view_height*.5/(-dot(d,axis)*math.tan(c["fov_y_radians"]*.5))
         return (width*.5+dot(d,right)*f,60*scale+view_height*.5-dot(d,up)*f)
     def param(x,y):return ((y&65535)<<16)|(x&65535)
+    method="posted"
     def mouse(x,y,kind,buttons):
         point=wintypes.POINT(x,y)
         win.ClientToScreen(hwnd,ctypes.byref(point))
-        win.SetCursorPos(point.x,point.y)
-        win.PostMessageW(hwnd,kind,buttons,param(x,y))
-        time.sleep(.095)
+        if method=="physical":
+            win.SetCursorPos(point.x,point.y)
+            if kind!=0x0200:win.mouse_event(2 if kind==0x0201 else 4,0,0,0,0)
+        elif method=="sync":
+            result=ctypes.c_size_t()
+            win.SendMessageTimeoutW(hwnd,kind,buttons,param(x,y),2,2000,ctypes.byref(result))
+        else:
+            win.PostMessageW(hwnd,kind,buttons,param(x,y))
+        time.sleep(.21)
     def shot(name):
         try:
             image=ImageGrab.grab(window=hwnd)
@@ -49,20 +56,47 @@ def drag_control(win, hwnd, output):
     target="c_hand_ik.l"
     shape=data["frames"]["rest"][target]
     pts=[xy(p) for p in shape["points"]]
+    others=[]
+    all_widgets=json.loads((output.parent/"all-rest.json").read_text())
+    for name,w in all_widgets.items():
+        if name==target:continue
+        screen=[xy(p) for p in w["points"]]
+        for a,b in w["edges"]:
+            p,q=screen[a],screen[b]
+            if max(p[0],q[0])<min(k[0] for k in pts)-10 or min(p[0],q[0])>max(k[0] for k in pts)+10:continue
+            if max(p[1],q[1])<min(k[1] for k in pts)-10 or min(p[1],q[1])>max(k[1] for k in pts)+10:continue
+            others.append((p,q))
+    def dist(x,y,seg):
+        (a,b),(c,d)=seg
+        t=max(0.,min(1.,((x-a)*(c-a)+(y-b)*(d-b))/max(.000001,(c-a)**2+(d-b)**2)))
+        return math.hypot(x-a-t*(c-a),y-b-t*(d-b))
+    points=[]
+    for a,b in shape["edges"]:
+        for t in (.15,.3,.45,.6,.75,.9):
+            x=round(pts[a][0]+(pts[b][0]-pts[a][0])*t);y=round(pts[a][1]+(pts[b][1]-pts[a][1])*t)
+            margin=min((dist(x,y,s) for s in others),default=100.)-dist(x,y,(pts[a],pts[b]))
+            points.append((margin,x,y))
+    choices=[]
+    for margin,x,y in sorted(points,reverse=True):
+        if not any((x-i)**2+(y-j)**2<13 for i,j in choices):choices.append((x,y))
+        if len(choices)==6:break
+    win.SetCursorPos.argtypes=[ctypes.c_int,ctypes.c_int]
+    corner=wintypes.POINT(choices[0][0],choices[0][1]);win.ClientToScreen(hwnd,ctypes.byref(corner))
+    physical_ok=win.SetCursorPos(corner.x,corner.y)
+    sample_cursor=wintypes.POINT();win.GetCursorPos(ctypes.byref(sample_cursor))
+    print("Physical desktop",physical_ok,tuple((sample_cursor.x,sample_cursor.y)),"request",tuple((corner.x,corner.y)), "choices",choices,flush=True)
     tries=[]
     log=output.parent/"gui-requests.jsonl"
     seen=0
     shot("before.png")
-    for a,b in shape["edges"]:
-        if len(tries)>=10: break
-        x=round((pts[a][0]+pts[b][0])*.5)
-        y=round((pts[a][1]+pts[b][1])*.5)
-        if any((x-i)**2+(y-j)**2<12 for i,j in tries):continue
+    attempts=[(method,x,y) for method in (["physical","sync","posted"] if physical_ok else ["sync","posted"]) for x,y in choices[:3]]
+    for method,x,y in attempts:
         tries.append([x,y])
         mouse(x,y,0x0200,0)
         mouse(x,y,0x0201,1)
         for t in (0.25,.5,.75,1.0):mouse(x+round(28*scale*t),y-round(16*scale*t),0x0200,1)
         mouse(x+round(28*scale),y-round(16*scale),0x0202,0)
+        shot("attempt-"+str(len(tries))+".png")
         limit=time.monotonic()+1.3
         while time.monotonic()<limit:
             events=[json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
@@ -71,7 +105,7 @@ def drag_control(win, hwnd, output):
                 if events[-1]["name"]==target and events[-1]["changed_bones"]>0:
                     time.sleep(.8)
                     shot("after.png")
-                    info={"controller":target,"client":[width,height],"scale":scale,"attempts":tries,"events":events}
+                    info={"controller":target,"client":[width,height],"scale":scale,"attempts":tries,"events":events,"method":method}
                     (output/"drag.json").write_text(json.dumps(info,indent=2))
                     return
                 break

@@ -110,8 +110,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ${{ runner.temp }}/artwork-target
-          key: artwork-17-blender-launch-v3
+          key: artwork-17-native-controls-v4
           restore-keys: |
+            artwork-17-blender-launch-v3
             artwork-17-blender-controls-v2
             artwork-17-blender-controls-v1
             artwork-16-rig-import-v1
@@ -183,7 +184,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ${{ runner.temp }}/artwork-target
-          key: artwork-17-blender-launch-v3
+          key: artwork-17-native-controls-v4
 
   tests:
     needs: source
@@ -199,8 +200,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ${{ runner.temp }}/artwork-target
-          key: artwork-17-controls-test-v3
+          key: artwork-17-controls-test-v4
           restore-keys: |
+            artwork-17-blender-launch-v3
             artwork-17-blender-controls-v1
             artwork-17-blender-controls-v2
             artwork-16-rig-import-v1

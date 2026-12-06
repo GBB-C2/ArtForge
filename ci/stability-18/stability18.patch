@@ -1,24 +1,26 @@
 diff --git a/crates/app/src/app.rs b/crates/app/src/app.rs
-index 57e8f59..1b379bd 100644
+index 57e8f59..689a147 100644
 --- a/crates/app/src/app.rs
 +++ b/crates/app/src/app.rs
-@@ -92,6 +92,7 @@ mod number_defaults;
+@@ -92,6 +92,8 @@ mod number_defaults;
  mod fluid_preview;
  #[path = "lens_controls.rs"]
  mod lens_controls;
++#[path="saved_views.rs"]
 +mod saved_views;
  #[path = "camera_effect_controls.rs"]
  mod camera_effect_controls;
  #[path = "light_controls.rs"]
-@@ -278,6 +279,7 @@ mod color_swatches;
+@@ -278,6 +280,8 @@ mod color_swatches;
  mod modifier_controls;
  #[path = "modifier_folders.rs"]
  mod modifier_folders;
++#[path="folder_palette.rs"]
 +mod folder_palette;
  use poseforge_core::modifier_tree;
  #[path = "optical_controls.rs"]
  mod optical_controls;
-@@ -395,6 +397,7 @@ enum Drag {
+@@ -395,6 +399,7 @@ enum Drag {
      Node(node_editor::NodeDrag),
      NodePan(node_editor::NodePan),
      RouteScroll { owner: u64, list: ui::RouteList, start: f32, value: f32, scale: f32 },
@@ -26,7 +28,7 @@ index 57e8f59..1b379bd 100644
      CardListScroll { modifiers: bool, start: f32, value: f32, scale: f32 },
      ObjectScroll {
          start: f32,
-@@ -667,6 +670,10 @@ struct App {
+@@ -667,6 +672,10 @@ struct App {
      solo_light: Option<usize>,
      recalled_view: Option<poseforge_core::Camera>,
      last_saved_view: Option<usize>,
@@ -37,7 +39,7 @@ index 57e8f59..1b379bd 100644
      focus_pick: Option<u64>,
      camera_effects: camera_effect_controls::State,
      path_pick: Option<curve_binding_controls::BindingTarget>,
-@@ -878,6 +885,7 @@ impl App {
+@@ -878,6 +887,7 @@ impl App {
              solo_light: None,
              recalled_view: None,
              last_saved_view: None,
@@ -45,7 +47,7 @@ index 57e8f59..1b379bd 100644
              focus_pick: None,
              camera_effects: Default::default(),
              path_pick: None,
-@@ -1577,7 +1585,7 @@ impl App {
+@@ -1577,7 +1587,7 @@ impl App {
                  if !Self::workflow_preference_field(&slider.action) {self.editor.cancel_edit();}
                  self.restore_slider_preferences(slider);
              } else if !matches!(drag, Drag::StackFolder{..} | Drag::ModifierMask | Drag::ClothPins | Drag::Construction(_) | Drag::ToolPanel {..} | Drag::ToolPanelScroll {..} | Drag::ComponentSelection(_) | Drag::LiveParameter(_) | Drag::ModelingGrip(_) | Drag::KnifePoint(_) | Drag::LoopBatch(_) | Drag::SectionGrip(_)
@@ -54,7 +56,7 @@ index 57e8f59..1b379bd 100644
                  self.editor.cancel_edit();
                  self.restore_animation_drag(&drag);
                  if matches!(drag, Drag::Uv(_) | Drag::Mesh(_) | Drag::ModifierGrip(_) | Drag::Weights(_) | Drag::Curve(_) | Drag::PrimitiveDraw(_)) {
-@@ -1615,6 +1623,7 @@ impl App {
+@@ -1615,6 +1625,7 @@ impl App {
          self.last_light_target = None;
          self.recalled_view = None;
          self.last_saved_view = None;
@@ -62,7 +64,7 @@ index 57e8f59..1b379bd 100644
          self.camera_effects = Default::default();
          self.focus_pick = None;
          self.path_pick = None;
-@@ -3217,7 +3226,8 @@ impl App {
+@@ -3217,7 +3228,8 @@ impl App {
                  self.persist_preferences();
                  self.redraw();
              }
@@ -72,7 +74,7 @@ index 57e8f59..1b379bd 100644
              Action::ToggleProjectMenu | Action::ToggleViewMenu | Action::ToggleBodyMenu => {
                  let menu = match a {
                      Action::ToggleProjectMenu => crate::chrome::Menu::Project,
-@@ -3397,7 +3407,11 @@ impl App {
+@@ -3397,7 +3409,11 @@ impl App {
              Action::MeshOpacity => self.input(a,ui::number_caption((self.preferences.mesh_opacity*100.) as f64)),
              Action::ToolPanelTransparency => self.input(a, ui::number_caption((self.preferences.tool_panel_transparency * 100.) as f64)),
              Action::CameraEffectSearch => self.input(a,self.camera_effects.query.clone()),
@@ -85,7 +87,7 @@ index 57e8f59..1b379bd 100644
              Action::ApplyModifierStack(owner,curve) => self.apply_modifier_stack(owner,curve),
              Action::StackFolderRow(owner,curve,folder) => self.begin_stack_folder_drag(owner,curve,folder),
              Action::StackFolderExpand(owner,curve,folder) => self.toggle_stack_folder(owner,curve,folder),
-@@ -3480,6 +3494,9 @@ impl App {
+@@ -3480,6 +3496,9 @@ impl App {
                  let v = if a == Action::GridSize { grid.size } else { grid.spacing };
                  self.input(a, ui::number_caption(v as f64));
              }
@@ -95,7 +97,7 @@ index 57e8f59..1b379bd 100644
              Action::ToggleGridSettings => {
                  self.preferences.grid_expanded = !self.preferences.grid_expanded;
                  self.persist_preferences();
-@@ -4117,7 +4134,7 @@ impl App {
+@@ -4117,7 +4136,7 @@ impl App {
          if self.details && !ui::contains(self.report_rect(),self.mouse) {
              self.report_focused = false;
          }
@@ -104,7 +106,7 @@ index 57e8f59..1b379bd 100644
          self.camera_effect_pointer_focus();
          // A second mouse button must not replace or finish the active gesture.
          if self.drag.is_some() || self.native_picker.is_some() {
-@@ -4191,7 +4208,7 @@ impl App {
+@@ -4191,7 +4210,7 @@ impl App {
                      }
                      return;
                  }
@@ -113,7 +115,7 @@ index 57e8f59..1b379bd 100644
                  if self.begin_scene_drag(&action) {
                      return;
                  }
-@@ -4415,6 +4432,7 @@ impl App {
+@@ -4415,6 +4434,7 @@ impl App {
              Some(Drag::RouteScroll {owner,list,start,value,scale}) => {
                  self.set_route_scroll(owner,list,value+(p[1]-start)*scale);
              }
@@ -121,7 +123,7 @@ index 57e8f59..1b379bd 100644
              Some(Drag::CardListScroll {modifiers,start,value,scale}) => {
                  self.set_card_list_scroll(modifiers,value+(p[1]-start)*scale);
              }
-@@ -4714,7 +4732,7 @@ impl App {
+@@ -4714,7 +4734,7 @@ impl App {
                  u.disabled_icon_button([x, 12., 36., 36.], "", icon);
              }
          }
@@ -130,7 +132,7 @@ index 57e8f59..1b379bd 100644
          u.raw_fitted_label(
              [208., 23., (hx - 224.).max(0.), 18.],
              &format!(
-@@ -4740,11 +4758,11 @@ impl App {
+@@ -4740,11 +4760,11 @@ impl App {
              Icon::Sequence,
          );
          u.quiet_icon_button(
@@ -145,7 +147,7 @@ index 57e8f59..1b379bd 100644
          );
          self.draw_loose_geometry(&mut u);
          self.draw_mesh_overlay(&mut u);
-@@ -5117,10 +5135,10 @@ impl App {
+@@ -5117,10 +5137,10 @@ impl App {
                  &self.editor.project,
                  self.current_profile(),
                  self.editor.selected,
@@ -158,7 +160,7 @@ index 57e8f59..1b379bd 100644
          }
          self.draw_node_editor(&mut u);
          if let Some(dialog) = &self.dialog {
-@@ -5487,11 +5505,13 @@ impl App {
+@@ -5487,11 +5507,13 @@ impl App {
              u.button([x+20.,y+146.,half,36.],"Отмена",Action::Cancel,false);
              u.button([x+32.+half,y+146.,half,36.],"Создать сцену",Action::ConfirmNew,true);
          }
@@ -173,7 +175,7 @@ index 57e8f59..1b379bd 100644
          if self.details && !self.has_modal() && ui::contains(self.report_rect(), self.mouse) {
              self.scroll_report((-delta * 3.).round() as isize); self.redraw(); return;
          }
-@@ -5684,6 +5704,7 @@ impl App {
+@@ -5684,6 +5706,7 @@ impl App {
              return;
          }
          if self.camera_effect_key(&key, ctrl, self.modifiers.alt_key()) { return; }
@@ -599,10 +601,10 @@ index 7d78546..185947d 100644
              },_=>None},
 diff --git a/crates/app/src/folder_palette.rs b/crates/app/src/folder_palette.rs
 new file mode 100644
-index 0000000..b324086
+index 0000000..34062b0
 --- /dev/null
 +++ b/crates/app/src/folder_palette.rs
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,126 @@
 +use super::*;
 +use poseforge_core::modifier_tree::FolderAppearance;
 +
@@ -700,6 +702,12 @@ index 0000000..b324086
 +    pub(super) fn draw_folder_palette(&self,u:&mut Ui){
 +        let Some((o,c,id,point))=self.procedural.folder_palette else{return;};
 +        let center=self.folder_color_center(point);let [x,y]=center;let p=u.palette();
++        let radius=70.*u.scale;let (cx,cy)=(x*u.scale,y*u.scale);
++        u.texts.retain(|t|{
++            let right=t.x+t.text.chars().count() as f32*t.size;
++            let tx=cx.clamp(t.x,right.max(t.x));let ty=cy.clamp(t.y,t.y+t.size*1.3);
++            (tx-cx).hypot(ty-cy)>radius
++        });
 +        u.hits.clear(); u.rounded_rect([x-70.,y-70.,140.,140.],p.border,70.);
 +        u.rounded_rect([x-68.,y-68.,136.,136.],p.elevated,68.);
 +        let selected=self.folder_appearance(o,c).and_then(|f|f.colors.get(&id));
@@ -827,6 +835,31 @@ index cfb8875..98a9df3 100644
          self.update_dirty();
          Ok(true)
      }
+diff --git a/crates/app/src/locale/english.rs b/crates/app/src/locale/english.rs
+index d0cc4ef..5fd2ad6 100644
+--- a/crates/app/src/locale/english.rs
++++ b/crates/app/src/locale/english.rs
+@@ -1,5 +1,20 @@
+ //! English workspace text. Numbered slots preserve dynamic values and their order.
+ pub(super) static LABELS: &[(&str, &str)] = &[
++    ("Переход формы", "Shape Blend"),
++    ("Соединение мешей", "Mesh Bridge"),
++    ("Переход, %", "Blend, %"),
++    ("Целевой меш…", "Target mesh…"),
++    ("Поиск в меню вида…", "Search view options…"),
++    ("Лента ракурсов под кадром", "View strip below the camera frame"),
++    ("Сохранение ракурса доступно в режиме камеры", "Switch to camera view to save a viewpoint"),
++    ("Цвет папки", "Folder color"),
++    ("Добавить папку", "Add folder"),
++    ("Видимость папки модификаторов", "Modifier folder visibility"),
++    ("Название должно содержать от 1 до 80 символов", "Enter a name between 1 and 80 characters"),
++    ("Целевой меш отсутствует", "Target mesh is missing"),
++    ("Проверьте масштаб объекта и цели", "Check the object and target scales"),
++    ("Выберите другой меш как цель", "Choose another mesh as the target"),
++    ("Для этой операции нужны грани целевого меша", "This operation requires mesh faces"),
+     ("Для редактирования откройте модель из Blender с опцией «Поза с контроллерами Blender».", "To edit this control, open the model from Blender with Pose with Blender Controls enabled."),
+     ("Blender рассчитывает предыдущую позу.", "Blender is still evaluating the previous pose."),
+     ("Для работы с контроллерами Blender выберите режим сцены или позы.", "Choose Scene or Pose mode to use Blender controls."),
 diff --git a/crates/app/src/locale/messages.rs b/crates/app/src/locale/messages.rs
 index 255defb..ed66060 100644
 --- a/crates/app/src/locale/messages.rs
@@ -851,6 +884,33 @@ index 255defb..ed66060 100644
      }
  }
  
+diff --git a/crates/app/src/locale/translations.rs b/crates/app/src/locale/translations.rs
+index a717a83..a8e9c2e 100644
+--- a/crates/app/src/locale/translations.rs
++++ b/crates/app/src/locale/translations.rs
+@@ -1,6 +1,22 @@
+ //! Offline UI catalog keyed by the shared English message. Columns are de, ko, ja and zh-Hans.
+ #[rustfmt::skip]
+ pub(super) static TEXT: &[(&str, [&str; 4])] = &[
++    ("Shape Blend", ["Formübergang", "형태 혼합", "形状ブレンド", "形状混合"]),
++    ("Mesh Bridge", ["Mesh-Brücke", "메시 브리지", "メッシュブリッジ", "网格桥接"]),
++    ("Blend, %", ["Übergang, %", "혼합, %", "ブレンド, %", "混合, %"]),
++    ("Target mesh…", ["Ziel-Mesh…", "대상 메시…", "ターゲットメッシュ…", "目标网格…"]),
++    ("Search view options…", ["Ansichtsoptionen suchen…", "보기 옵션 검색…", "表示オプションを検索…", "搜索视图选项…"]),
++    ("View strip below the camera frame", ["Ansichtsleiste unter dem Kamerarahmen", "카메라 프레임 아래에 뷰 표시줄", "カメラ枠の下にビュー一覧を表示", "在相机画框下显示视图栏"]),
++    ("No saved camera views", ["Keine gespeicherten Kameraansichten", "저장된 카메라 뷰 없음", "保存済みカメラビューはありません", "暂无已保存的相机视图"]),
++    ("Switch to camera view to save a viewpoint", ["Zum Speichern in die Kameraansicht wechseln", "시점을 저장하려면 카메라 뷰로 전환하세요", "視点を保存するにはカメラビューに切り替えてください", "请切换到相机视图以保存视角"]),
++    ("Folder color", ["Ordnerfarbe", "폴더 색상", "フォルダーの色", "文件夹颜色"]),
++    ("Add folder", ["Ordner hinzufügen", "폴더 추가", "フォルダーを追加", "添加文件夹"]),
++    ("Modifier folder visibility", ["Sichtbarkeit des Modifikatorordners", "모디파이어 폴더 표시 여부", "モディファイアーフォルダーの表示", "修改器文件夹可见性"]),
++    ("Enter a name between 1 and 80 characters", ["Einen Namen mit 1 bis 80 Zeichen eingeben", "이름은 1~80자로 입력하세요", "名前を1〜80文字で入力してください", "请输入 1 至 80 个字符的名称"]),
++    ("Target mesh is missing", ["Ziel-Mesh fehlt", "대상 메시가 없습니다", "ターゲットメッシュがありません", "缺少目标网格"]),
++    ("Check the object and target scales", ["Skalierung von Objekt und Ziel prüfen", "오브젝트와 대상의 배율을 확인하세요", "オブジェクトとターゲットのスケールを確認してください", "请检查物体和目标的缩放"]),
++    ("Choose another mesh as the target", ["Ein anderes Mesh als Ziel wählen", "다른 메시를 대상으로 선택하세요", "別のメッシュをターゲットに指定してください", "请选择另一个网格作为目标"]),
++    ("This operation requires mesh faces", ["Für diesen Vorgang werden Mesh-Flächen benötigt", "이 작업에는 메시 면이 필요합니다", "この操作にはメッシュの面が必要です", "此操作需要网格面"]),
+     ("{0} / {1}: kept the four strongest bone influences for {2} vertices and normalized their weights. Deformation may differ from the source. Largest discarded weight: {3}% (vertex {4})", ["{0} / {1}: Die vier stärksten Knocheneinflüsse für {2} Vertices wurden beibehalten und normalisiert. Die Verformung kann abweichen. Größter verworfener Gewichtsanteil: {3}% (Vertex {4})", "{0} / {1}: 정점 {2}개의 가장 큰 본 가중치 4개를 유지하고 정규화했습니다. 변형이 달라질 수 있습니다. 제외된 최대 비율: {3}% (정점 {4})", "{0} / {1}: 頂点 {2} 個で上位 4 本のボーンの影響を保持して正規化しました。変形が異なる場合があります。除外したウェイトの最大値: {3}% (頂点 {4})", "{0} / {1}：为 {2} 个顶点保留权重最大的四根骨骼并归一化权重。变形可能有所不同。丢弃权重占比的最大值为 {3}%（顶点 {4}）"]),
+     ("Meshes hidden because all three scale axes are zero: {0}. Objects: {1}", ["Wegen Nullskalierung auf allen drei Achsen ausgeblendete Meshes: {0}. Objekte: {1}", "세 축의 스케일이 모두 0이어서 숨긴 메시: {0}. 오브젝트: {1}", "全軸のスケールが 0 のため非表示にしたメッシュ: {0}。オブジェクト: {1}", "三个轴的缩放均为零而隐藏的网格数：{0}。对象：{1}"]),
+     ("Auto-Rig Pro: deform bone with nonzero weights in the selected skeleton", ["Auto-Rig Pro: Deformationsknochen mit Gewichtung im gewählten Skelett", "Auto-Rig Pro: 선택한 스켈레톤에서 가중치가 0보다 큰 변형 본", "Auto-Rig Pro: 選択したスケルトンでウェイトが割り当てられた変形ボーン", "Auto-Rig Pro：所选骨架中有非零权重的变形骨骼"]),
 diff --git a/crates/app/src/mesh_tools_controls.rs b/crates/app/src/mesh_tools_controls.rs
 index 68108d1..4bed111 100644
 --- a/crates/app/src/mesh_tools_controls.rs
@@ -1072,6 +1132,69 @@ index 701f4d6..4b5353e 100644
          S::Surface(effect) => return surface_parameter(effect,field).map_or_else(String::new,|(_,v,_)|ui::number_caption(v)),
          S::Bend{offset,..}=>offset,
          S::Wave{amplitude,cycles,phase_deg,..}=>match field { 1 => amplitude, 2 => cycles, 3 => phase_deg, _ => return String::new() },
+diff --git a/crates/app/src/modifier_controls_tests.rs b/crates/app/src/modifier_controls_tests.rs
+index d000e67..7e912cb 100644
+--- a/crates/app/src/modifier_controls_tests.rs
++++ b/crates/app/src/modifier_controls_tests.rs
+@@ -939,11 +939,10 @@ fn named_stack_folders_preserve_order_selection_and_document_history() {
+     let second=add(&mut a,K::Array);
+     let before=a.editor.project.clone();
+     let history=a.editor.undo_len();
+-    let menu=DropdownKind::ModifierFolders(1,false);
+-    a.ui=a.build_ui(); a.open_dropdown(menu); a.choose_dropdown(1);
+-    assert_eq!(a.input.as_ref().map(|i|&i.purpose),Some(&Action::NewModifierFolder(1,false)));
+-    a.ui=a.build_ui(); assert!(a.ui.action_point(&Action::NewModifierFolder(1,false)).is_some());
+-    assert!(a.confirm_input());
++    let create=Action::NewModifierFolder(1,false);
++    a.ui=a.build_ui();assert!(a.ui.action_point(&create).is_some());
++    a.action(create);
++    assert!(a.input.is_none());
+     let id=a.stack_folder(1,false).unwrap();
+     let node=a.editor.project.node(1).unwrap();
+     assert_eq!(node.modifiers.iter().map(|m|(m.id,m.folder)).collect::<Vec<_>>(),vec![(first,None),(second,Some(id))]);
+@@ -1118,3 +1117,42 @@ fn editable_text_exposes_the_full_add_menu_and_keeps_the_caption() {
+         a.editor.undo();
+     }
+ }
++
++#[test]
++fn stability18_folder_controls_and_targets_use_the_visible_stack() {
++    let mut a=app();
++    let create=Action::NewModifierFolder(1,false);
++    assert!(a.build_ui().action_point(&create).is_some());
++    a.action(create);
++    let f=a.stack_folder(1,false).unwrap();
++    let first=add(&mut a,K::ShapeBlend);
++    let second=add(&mut a,K::ShapeBlend);
++    assert_eq!(a.editor.project.node(1).unwrap().modifiers[1].name,"Переход формы 2");
++    let title=Action::StackFolderRow(1,false,f);
++    assert!(!a.stack_name_click(&title));
++    assert!(a.stack_name_click(&title));
++    a.input.as_mut().unwrap().value="Детали".into();
++    assert!(a.confirm_input());
++    assert_eq!(a.editor.project.node(1).unwrap().modifier_folders[&f],"Детали");
++    let m=Action::Modifier(M::Select(1,second));
++    assert!(!a.stack_name_click(&m));assert!(a.stack_name_click(&m));
++    a.input.as_mut().unwrap().value="Силуэт".into();
++    assert!(a.confirm_input());
++    assert_eq!(a.editor.project.node(1).unwrap().modifiers[1].name,"Силуэт");
++    a.action(Action::Modifier(M::Toggle(1,first)));
++    a.action(Action::FolderEye(1,false,f));
++    a.action(Action::FolderPalette(1,false,f));
++    let ui=a.build_ui();
++    assert_eq!(ui.hits.iter().filter(|h|matches!(h.action,Action::FolderColor(_))).count(),11);
++    a.action(Action::FolderColor(2));
++    let node=a.editor.project.node(1).unwrap();
++    assert!(node.folder_appearance.hidden.contains(&f));
++    assert!(node.folder_appearance.colors.contains_key(&f));
++    assert!(!node.modifiers[0].enabled && node.modifiers[1].enabled);
++    let saved:Project=serde_json::from_slice(&serde_json::to_vec(&a.editor.project).unwrap()).unwrap();
++    assert_eq!(saved.node(1).unwrap().folder_appearance,node.folder_appearance);
++    a.action(Action::FolderEye(1,false,f));
++    let kind=DropdownKind::TargetMesh(1,second);
++    a.ui=a.build_ui();a.open_dropdown(kind);a.choose_dropdown(1);
++    assert_eq!(a.editor.project.node(1).unwrap().modifiers[1].settings.mesh_target(),Some(2));
++}
 diff --git a/crates/app/src/modifier_folders.rs b/crates/app/src/modifier_folders.rs
 index c609dc0..8cf54ae 100644
 --- a/crates/app/src/modifier_folders.rs
@@ -1440,6 +1563,48 @@ index d8844ce..91a6594 100644
              if geometry_query && hidden&1==0 && n.curve.as_ref().is_some_and(|c|c.has_mesh_output()){component_matches.insert(n.id);}
              let modifier=hidden&(1<<12)==0 && n.modifiers.iter().any(|m|m.name.to_lowercase().contains(&query)
                  || m.settings.kind().label().to_lowercase().contains(&query)
+diff --git a/crates/app/src/workspace17_tests.rs b/crates/app/src/workspace17_tests.rs
+index 2564b76..07a0e84 100644
+--- a/crates/app/src/workspace17_tests.rs
++++ b/crates/app/src/workspace17_tests.rs
+@@ -410,3 +410,37 @@ fn collapsed_surface_keeps_visible_material_spheres_loading() {
+     a.preferences.collapsed_sections.remove(&100);
+     assert!(a.material_previews_visible());
+ }
++
++#[test]
++fn stability18_camera_grid_strip_and_filtered_eye() {
++    let mut a=camera_app();
++    a.leave_camera_view();
++    a.action(Action::CameraTool(C::SaveView));
++    assert!(a.input.is_none());
++    assert!(a.saved_view_confirm(&Action::CameraTool(C::SaveView),"A").is_err());
++    a.action(Action::CameraView);
++    for i in 0..15 {
++        assert!(a.saved_view_confirm(&Action::CameraTool(C::SaveView),&format!("Кадр {i}")).unwrap());
++    }
++    a.leave_camera_view();a.action(Action::CameraTool(C::RecallView(0)));
++    assert_eq!(a.camera_view,Some(4));
++    let mut ui=Ui::new(1.);a.draw_saved_grid(&mut ui,10.,40.,a.right_panel_rect()[2]-32.);
++    assert!(ui.action_point(&Action::SavedGridScroll).is_some());
++    let left=ui.action_point(&Action::CameraTool(C::RecallView(0))).unwrap();
++    let right=ui.action_point(&Action::CameraTool(C::RecallView(1))).unwrap();
++    assert_eq!(left[1],right[1]);assert!(right[0]>left[0]);
++    a.preferences.camera_view_strip=true;
++    let v=a.viewport();let frame=a.saved_camera_frame(v,16./9.,1.);
++    let mut strip=Ui::new(1.);a.draw_saved_strip(&mut strip,frame);
++    let card=strip.action_point(&Action::CameraTool(C::RecallView(0))).unwrap();
++    assert!(card[1]>frame[1]+frame[3] && card[1]<v[1]+v[3]);
++    a.action(Action::ToggleViewMenu);a.action(Action::ViewSearch);
++    a.input.as_mut().unwrap().value="норм".into();
++    let eye=a.build_ui();
++    assert!(eye.action_point(&Action::ViewNormals).is_some() && eye.action_point(&Action::ToggleGrid).is_none());
++    assert!(eye.action_point(&Action::Normal(ui::NormalAction::Show)).is_none());
++    a.action(Action::ViewNormals);
++    assert!(a.build_ui().action_point(&Action::Normal(ui::NormalAction::Show)).is_some());
++    a.action(Action::ViewNormals);
++    assert!(a.build_ui().action_point(&Action::Normal(ui::NormalAction::Show)).is_none());
++}
 diff --git a/crates/core/src/camera.rs b/crates/core/src/camera.rs
 index b95b416..f5fba6b 100644
 --- a/crates/core/src/camera.rs
@@ -1454,7 +1619,7 @@ index b95b416..f5fba6b 100644
      pub camera: Camera,
  }
 diff --git a/crates/core/src/curve_modifiers.rs b/crates/core/src/curve_modifiers.rs
-index e22b01f..805ff6f 100644
+index e22b01f..426f5b4 100644
 --- a/crates/core/src/curve_modifiers.rs
 +++ b/crates/core/src/curve_modifiers.rs
 @@ -24,6 +24,8 @@ pub struct CurveModifier {
@@ -1492,7 +1657,7 @@ index e22b01f..805ff6f 100644
          let id=self.modifiers.iter().map(|m|m.id).max().unwrap_or(0).checked_add(1).ok_or_else(invalid)?;
 -        self.modifiers.push(CurveModifier::new(id,kind));Ok(id)
 +        let mut row=CurveModifier::new(id,kind);
-+        let name=crate::modifier_tree::numbered_name(kind.label(),self.modifiers.iter().map(|m|m.label()));
++        let name=crate::modifier_tree::numbered_name(kind.label(),self.modifiers.iter().map(|m|m.label()).chain(self.modifiers.iter().any(|m|m.kind==kind).then_some(kind.label())));
 +        if name!=kind.label() {row.name=name;}
 +        self.modifiers.push(row);Ok(id)
      }
@@ -1690,7 +1855,7 @@ index 803e94f..e88d67a 100644
  pub enum Item { Folder(u64), Row(u64) }
  
 diff --git a/crates/core/src/modifiers.rs b/crates/core/src/modifiers.rs
-index 349e805..b91c03d 100644
+index 349e805..6f1f5a8 100644
 --- a/crates/core/src/modifiers.rs
 +++ b/crates/core/src/modifiers.rs
 @@ -30,9 +30,11 @@ pub enum ModifierKind {
@@ -1974,7 +2139,7 @@ index 349e805..b91c03d 100644
          let mut stack = owner.modifiers.clone();
          let id = next_id(&stack)?;
          let mut modifier = MeshModifier::new(id, kind);
-+        modifier.name=crate::modifier_tree::numbered_name(kind.label(),stack.iter().map(|m|m.name.as_str()));
++        modifier.name=crate::modifier_tree::numbered_name(kind.label(),stack.iter().map(|m|m.name.as_str()).chain(stack.iter().any(|m|m.settings.kind()==kind).then_some(kind.label())));
          if let ModifierSettings::Bend { ref mut axis, .. } | ModifierSettings::Wave { ref mut axis, .. } = modifier.settings {
              let input = self.project.node(node).and_then(|n|n.mesh).and_then(|id|self.project.mesh(id));
              if let Some(mesh) = input { *axis = crate::modifier_handles::initial_axis(mesh,*axis); }
@@ -2193,6 +2358,74 @@ index 8b4d595..7bfa35d 100644
      let ab=b-a;let ac=c-a;let ap=p-a;
      let (d1,d2)=(ab.dot(ap),ac.dot(ap));
      if d1<=0.&&d2<=0. {return Vec3::X;}
+diff --git a/crates/core/tests/modifiers.rs b/crates/core/tests/modifiers.rs
+index 779b00a..5fdebe0 100644
+--- a/crates/core/tests/modifiers.rs
++++ b/crates/core/tests/modifiers.rs
+@@ -512,3 +512,63 @@ fn stack_folders_keep_empty_anchors_and_move_all_children_in_evaluation_order()
+     assert_eq!(Tree::read(t.flat().into_iter(),&names,&t.positions()),t);
+     assert!(!t.move_folder(2,Drop::After(Item::Row(20))));
+ }
++
++#[test]
++fn paired_modifiers_follow_the_target_and_keep_folder_eye_independent() {
++    let mut e=editor();
++    e.project.node_mut(2).unwrap().transform.translation.x=6.;
++    let id=e.add_modifier(1,ModifierKind::ShapeBlend).unwrap();
++    let mut m=e.project.node(1).unwrap().modifiers[0].clone();
++    assert_eq!(m.id,id);
++    m.settings=ModifierSettings::ShapeBlend{target:Some(2),factor:0.5};
++    e.update_modifier(1,m).unwrap();
++    let calc=|e:&Editor|{
++        let globals=e.evaluated_base().unwrap().global;
++        e.project.prepare_modifiers(1,&globals).unwrap().evaluate(&AtomicBool::new(false)).unwrap()
++    };
++    let source=e.project.mesh(10).unwrap().clone();
++    for (a,b) in calc(&e).vertices.iter().zip(source.vertices.iter()) {
++        assert!((a.position[0]-b.position[0]-3.).abs()<1e-5);
++        assert_eq!(a.uv,b.uv);
++    }
++    let source_node=e.project.node_mut(1).unwrap();
++    source_node.modifier_folders.insert(1,"Переход".into());
++    source_node.modifiers[0].folder=Some(1);
++    source_node.folder_appearance.hidden.insert(1);
++    assert_eq!(calc(&e),source);
++    assert!(e.project.node(1).unwrap().modifiers[0].enabled);
++    e.project.node_mut(1).unwrap().folder_appearance.hidden.clear();
++    e.project.node_mut(2).unwrap().transform.translation.x=8.;
++    assert!((calc(&e).vertices[0].position[0]-source.vertices[0].position[0]-4.).abs()<1e-5);
++    let mut m=e.project.node(1).unwrap().modifiers[0].clone();
++    m.settings=ModifierSettings::MeshBridge{target:Some(2),radius:0.2,sides:12};
++    e.update_modifier(1,m).unwrap();
++    let joined=calc(&e);
++    assert!(joined.face_count()>=source.face_count()+14);
++    assert!(joined.vertices.iter().any(|v|v.position[0]>6.));
++    joined.validate_topology().unwrap();
++    assert_eq!(e.project.mesh(10).unwrap(),&source);
++    let before=e.project.clone();
++    e.apply_modifiers(1).unwrap();
++    e.project.validate().unwrap();
++    assert_ne!(e.project.node(1).unwrap().mesh,e.project.node(2).unwrap().mesh);
++    e.undo();assert_eq!(e.project,before);
++}
++
++#[test]
++fn different_mesh_topologies_can_blend_and_cancel() {
++    let mut e=editor();
++    let sphere=PrimitiveSettings::new(PrimitiveKind::Sphere).mesh(11,None).unwrap();
++    e.project.meshes.push(sphere);
++    e.project.node_mut(2).unwrap().mesh=Some(11);
++    e.add_modifier(1,ModifierKind::ShapeBlend).unwrap();
++    let mut row=e.project.node(1).unwrap().modifiers[0].clone();
++    row.settings=ModifierSettings::ShapeBlend{target:Some(2),factor:1.};
++    e.update_modifier(1,row).unwrap();
++    let globals=e.evaluated_base().unwrap().global;
++    let prepared=e.project.prepare_modifiers(1,&globals).unwrap();
++    assert!(prepared.evaluate(&AtomicBool::new(true)).is_err());
++    let blended=prepared.evaluate(&AtomicBool::new(false)).unwrap();
++    blended.validate_topology().unwrap();
++    assert_ne!(blended.vertices,e.project.mesh(10).unwrap().vertices);
++}
 diff --git a/crates/core/tests/workspace17.rs b/crates/core/tests/workspace17.rs
 index dd58207..bfef679 100644
 --- a/crates/core/tests/workspace17.rs

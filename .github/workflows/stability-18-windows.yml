@@ -93,6 +93,7 @@ jobs:
           if-no-files-found: error
           retention-days: 2
 
+
   build:
     needs: source
     runs-on: windows-2022
@@ -125,8 +126,117 @@ jobs:
             artwork-16-rig-import-v1
             artwork-15-test-binaries-v4
             artwork-15-test-binaries-
-      - name: Type-check the editor and all tests
+      - name: Build the native release executable
+        shell: pwsh
+        run: |
+          Set-Location -LiteralPath $env:ARTWORK_ROOT
+          rustc --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --locked --target x86_64-pc-windows-msvc --bin 3d-artwork
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $binary = Join-Path $env:CARGO_TARGET_DIR 'x86_64-pc-windows-msvc/release/3d-artwork.exe'
+          Copy-Item -LiteralPath $binary -Destination (Join-Path $env:ARTWORK_ROOT '3DArtWork.exe')
+
+      - name: Check the executable, icon resources, shaders and example project
+        id: binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $binary = Join-Path $env:ARTWORK_ROOT '3DArtWork.exe'
+          $icon = Join-Path $env:ARTWORK_ROOT 'crates/app/assets/app-icon.ico'
+          $checks = Join-Path $env:ARTWORK_ROOT 'checks'
+          New-Item -Path $checks -ItemType Directory | Out-Null
+          python ci/stability-6/verify_pe.py $binary $icon (Join-Path $checks 'binary.json')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          function Check-Editor([string]$name, [string[]]$arguments) {
+            $stdout = Join-Path $checks "$name.stdout.txt"
+            $stderr = Join-Path $checks "$name.stderr.txt"
+            $process = Start-Process -FilePath $binary -WorkingDirectory $env:ARTWORK_ROOT -ArgumentList $arguments -RedirectStandardOutput $stdout -RedirectStandardError $stderr -NoNewWindow -PassThru
+            if (-not $process.WaitForExit(180000)) {
+              $process.Kill()
+              $process.WaitForExit()
+              throw "$name timed out"
+            }
+            $process.Refresh()
+            if ($process.ExitCode -ne 0) {
+              Get-Content -LiteralPath $stdout,$stderr | Out-Host
+              throw "$name failed with exit code $($process.ExitCode)"
+            }
+            Write-Host "$name passed"
+          }
+          Check-Editor 'shaders' @('--check-shaders')
+          Check-Editor 'example' @('--validate', 'examples/area-studio.3dart')
+          Check-Editor 'self-check' @('--self-check', 'checks/self-check')
+          if (-not (Test-Path -LiteralPath (Join-Path $checks 'self-check/self-check.3dart') -PathType Leaf)) {
+            throw 'Self-check did not write the round-tripped project.'
+          }
+          Remove-Item -LiteralPath (Join-Path $checks 'self-check') -Recurse -Force
+          $digest = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$digest  3DArtWork.exe" | Set-Content -LiteralPath (Join-Path $env:ARTWORK_ROOT 'SHA256SUMS.txt') -Encoding ascii
+          "GitHub Actions build $env:GITHUB_RUN_ID, revision $env:GITHUB_SHA" | Set-Content -LiteralPath (Join-Path $checks 'build.txt')
+          "SHA-256 $digest" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload Windows editor and matching buildable sources
+        uses: actions/upload-artifact@v4
+        with:
+          name: 3D-Artwork-0.48.3-Stability-18-Windows-x64
+          path: ${{ runner.temp }}/artwork-package/
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 6
+      - name: Cache compiled dependencies
+        uses: actions/cache/save@v4
+        if: success()
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cargo/registry
+            ${{ runner.temp }}/artwork-target
+          key: artwork-18-ui-geometry-v1
+
+
+  tests:
+    needs: source
+    runs-on: windows-2022
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Stability-18-build-source
+          path: ${{ runner.temp }}/artwork-package
+      - name: Set Windows build directories
+        shell: pwsh
+        run: |
+          "ARTWORK_ROOT=$env:RUNNER_TEMP/artwork-package/3D-Artwork" >> $env:GITHUB_ENV
+          "CARGO_TARGET_DIR=$env:RUNNER_TEMP/artwork-target" >> $env:GITHUB_ENV
+      - name: Restore Windows dependencies
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ${{ runner.temp }}/artwork-target
+          key: artwork-18-ui-geometry-v1
+          restore-keys: |
+            artwork-17-native-controls-v4
+            artwork-17-blender-launch-v3
+            artwork-17-blender-controls-v2
+            artwork-17-blender-controls-v1
+            artwork-16-rig-import-v1
+            artwork-15-test-binaries-v4
+            artwork-15-test-binaries-
+
+      - name: Check modifier geometry, curves and camera files
         shell: pwsh
         run: |
           Set-Location $env:ARTWORK_ROOT
-          cargo check --release --locked --target x86_64-pc-windows-msvc --tests -p artforge -p poseforge-core
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p poseforge-core --test modifiers --test modifier_extensions --test modifier_masks --test folder_modifiers --test curves --test workspace17
+          exit $LASTEXITCODE
+      - name: Check the native controls and all language catalogs
+        shell: pwsh
+        run: |
+          Set-Location $env:ARTWORK_ROOT
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p artforge --bin 3d-artwork -- modifier_controls_tests workspace17_tests mesh_tools_controls chrome::tests locale::messages localization::messages --test-threads=2
+          exit $LASTEXITCODE
